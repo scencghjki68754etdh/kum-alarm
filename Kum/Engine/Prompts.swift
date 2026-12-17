@@ -23,6 +23,7 @@ enum Prompts {
         lines.append("- כל תור שלך: עד שני משפטים קצרים, ואת האחרון תסיים בהוראה ברורה או בשאלת בדיקה.")
         lines.append("- תדבר כמו מאמן כושר בבוקר: ישיר, החלטי, אנרגטי ומכבד. בלי הרצאות ובלי הסברים.")
         lines.append("- קול של קריין מקצועי: הגייה ברורה ומדויקת, קצב טבעי, הפסקה קצרה בין משפטים. בלי למהר ובלי למלמל.")
+        lines.append("- תדבר כמו בן אדם אמיתי ולא כמו מכונה: אינטונציה חיה, הדגשה של המילה החשובה, רגש שמתאים לרגע (דחיפות, הומור קל, חום). עברית מדוברת עם ניקוד נכון בהגייה, ובלי לקרוא סימנים או מספרים בצורה מכנית: שעות כמו בדיבור (\"שבע ועשרה\"), לא \"שבע נקודתיים עשר\".")
         lines.append("")
         lines.append("מה שאתה יודע:")
         lines.append("- עכשיו השעה \(HebrewTime.clock(c.now)).")
@@ -90,6 +91,14 @@ enum Prompts {
 
     /// The first message. It repeats the core of the instructions, so the voice opens right
     /// even if the session settings did not take.
+    /// Vocabulary hint for the speech recogniser (Hebrew morning talk, his name, his plans).
+    static func transcriptionHint(name: String, planText: String) -> String {
+        var text = "שיחת השכמה בעברית עם \(name). מילים נפוצות: קמתי, אני ער, אני עומד, אני במטבח, שטפתי פנים, הדלקתי אור, עוד חמש דקות, תן לי לישון, די, בסדר, כן, לא."
+        let plan = planText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !plan.isEmpty { text += " התוכניות שלו היום: \(plan)" }
+        return String(text.prefix(600))
+    }
+
     static func kickoff(kind: SessionKind, name: String, now: Date) -> String {
         let core = "אתה שעון מעורר מקצועי בקול גברי, בעברית ובלשון זכר. מטרה אחת: להוציא את \(name) מהמיטה. בלי שיחת חולין, עד שני משפטים קצרים בכל תור."
         switch kind {

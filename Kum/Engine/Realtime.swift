@@ -92,7 +92,7 @@ enum RealtimeMessages {
     /// Session settings. `level` steps down when the server refuses a setting:
     /// 0 = everything with live transcription of his words, 1 = transcription after each answer,
     /// 2 = no transcription, 3 = only the essentials.
-    static func sessionUpdate(instructions: String, voice: String, level: Int) -> [String: Any] {
+    static func sessionUpdate(instructions: String, voice: String, level: Int, hint: String = "") -> [String: Any] {
         let format: [String: Any] = ["type": "audio/pcm", "rate": 24000]
         let turnDetection: [String: Any] = level >= 3 ? ["type": "server_vad"] : [
             "type": "server_vad",
@@ -111,7 +111,10 @@ enum RealtimeMessages {
             "turn_detection": turnDetection
         ]
         if level <= 1 {
-            let transcription: [String: Any] = ["model": level == 0 ? "gpt-live-transcribe" : "gpt-transcribe", "language": "he"]
+            var transcription: [String: Any] = ["model": level == 0 ? "gpt-live-transcribe" : "gpt-transcribe", "language": "he"]
+            // Context for the recogniser: his name and the words a morning conversation uses,
+            // so groggy Hebrew is written down right.
+            if !hint.isEmpty { transcription["prompt"] = hint }
             input["transcription"] = transcription
         }
         let reasonProperty: [String: Any] = ["type": "string", "description": "למה אתה משוכנע שהוא ער, במשפט אחד"]

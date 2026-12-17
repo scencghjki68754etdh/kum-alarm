@@ -334,7 +334,8 @@ final class WakeSession: ObservableObject, Identifiable {
         kumLog.notice("session.update level=\(self.configLevel) voice=\(self.voice, privacy: .public)")
         client?.send(RealtimeMessages.sessionUpdate(instructions: Prompts.instructions(context),
                                                     voice: voice,
-                                                    level: configLevel))
+                                                    level: configLevel,
+                                                    hint: Prompts.transcriptionHint(name: context.name, planText: context.planText)))
     }
 
     /// The server refused a session setting: start a fresh connection with fewer settings,
