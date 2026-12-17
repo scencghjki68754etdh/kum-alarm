@@ -367,6 +367,10 @@ final class SupportTests: XCTestCase {
         var s = AppSettings()
         s.name = "ישראל"
         s.repeatMinutes = 2
+        // The first load also applies the one-time 1.2 migration (larger model, music, denser chain).
+        s.model = ModelOption.full.rawValue
+        s.sound = .anthem
+        s.chainMinutes = 45
         s.save(to: defaults)
         XCTAssertEqual(AppSettings.load(from: defaults), s)
         XCTAssertEqual(AppSettings().displayName, "חבר")
