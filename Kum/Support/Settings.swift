@@ -67,7 +67,7 @@ enum AlarmSound: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
-        case .deep: return "צליל נמוך ועשיר, שבמחקרים העיר הכי טוב אנשים בשינה עמוקה. מומלץ
+        case .deep: return "צליל נמוך ועשיר, שבמחקרים העיר הכי טוב אנשים בשינה עמוקה. מומלץ"
         case .rise: return "פעמונים שעולים ומאיצים, ונגמרים בבהילות"
         case .classic: return "צפצוף של שעון דיגיטלי, הולך ומתחזק"
         case .urgent: return "צפירה בשני טונים, בלי רחמים"
