@@ -2,20 +2,26 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var showSetup = false
+    @State private var setupTime: SetupRequest?
     @State private var showSettings = false
     @State private var confirmCancel = false
+
+    /// Opens the evening screen, optionally with a time already picked.
+    struct SetupRequest: Identifiable {
+        let id = UUID()
+        var time: Date?
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
-                NightSky(dawn: model.plan == nil ? 0.12 : 0.2)
+                NightSky(dawn: model.plan == nil ? 0.12 : 0.22)
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.Space.xl) {
                         header
                         banners
-                        TimelineView(.periodic(from: .now, by: 30)) { context in
-                            heroCard(now: context.date)
+                        TimelineView(.periodic(from: .now, by: 20)) { context in
+                            hero(now: context.date)
                         }
                         if let plan = model.plan, plan.phase == .armed {
                             planCard(plan)
@@ -24,14 +30,14 @@ struct HomeView: View {
                     }
                     .padding(.horizontal, Theme.Space.l)
                     .padding(.top, Theme.Space.s)
-                    .padding(.bottom, 160)
+                    .padding(.bottom, 170)
                 }
                 .scrollIndicators(.hidden)
             }
             .safeAreaInset(edge: .bottom) { actions }
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showSetup) {
-                SetupSheet().environmentObject(model)
+            .sheet(item: $setupTime) { request in
+                SetupSheet(initialTime: request.time).environmentObject(model)
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView().environmentObject(model)
@@ -42,6 +48,13 @@ struct HomeView: View {
             } message: {
                 Text("כל השעונים של הלילה יימחקו, ושום דבר לא יעיר אותך.")
             }
+            .onAppear {
+                switch model.qaSheet {
+                case "setup": setupTime = SetupRequest(time: nil)
+                case "settings": showSettings = true
+                default: break
+                }
+            }
         }
     }
 
@@ -51,7 +64,7 @@ struct HomeView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(greeting)
-                    .font(.title2.weight(.bold))
+                    .font(.system(.title2, design: .rounded).weight(.bold))
                     .foregroundStyle(Theme.text)
                 Text(HebrewTime.dayLine(Date()))
                     .font(.subheadline)
@@ -59,13 +72,14 @@ struct HomeView: View {
             }
             Spacer()
             Button { showSettings = true } label: {
-                Image(systemName: "gearshape")
+                Image(systemName: "gearshape.fill")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .frame(width: 44, height: 44)
-                    .background(Theme.surface, in: Circle())
+                    .background(Theme.surface.opacity(0.9), in: Circle())
                     .overlay(Circle().strokeBorder(Theme.border))
             }
+            .buttonStyle(PressableStyle())
             .accessibilityLabel("הגדרות")
         }
         .padding(.top, Theme.Space.l)
@@ -114,89 +128,128 @@ struct HomeView: View {
 
     // MARK: Hero
 
-    @ViewBuilder private func heroCard(now: Date) -> some View {
-        Card(padding: Theme.Space.xl) {
-            if let plan = model.plan {
-                switch plan.phase {
-                case .armed:
-                    HStack {
-                        StatusPill(text: "דרוך", color: Theme.success, pulsing: true)
-                        Spacer()
-                        Text(HebrewTime.until(plan.wakeTime.timeIntervalSince(now)))
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Theme.textMuted)
-                    }
-                    Text(HebrewTime.clock(plan.wakeTime))
-                        .font(Theme.clockFont(84))
-                        .foregroundStyle(Theme.text)
-                        .environment(\.layoutDirection, .leftToRight)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, Theme.Space.xs)
-                        .accessibilityLabel("השכמה ב-\(HebrewTime.clock(plan.wakeTime))")
-                    Text(HebrewTime.dayLine(plan.wakeTime, now: now))
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.textMuted)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                    Divider().overlay(Theme.border).padding(.vertical, Theme.Space.xs)
-                    factRow(icon: "repeat", text: "מצלצל שוב כל \(HebrewTime.minutes(model.settings.repeatMinutes)), עד שתוכיח שקמת")
-                    factRow(icon: "flame", text: "רמת קשיחות: \(plan.intensity.title)")
+    @ViewBuilder private func hero(now: Date) -> some View {
+        if let plan = model.plan {
+            switch plan.phase {
+            case .armed: armedHero(plan, now: now)
+            case .verified, .done: morningHero(plan, now: now)
+            }
+        } else {
+            emptyHero(now: now)
+        }
+    }
+
+    private func armedHero(_ plan: WakePlan, now: Date) -> some View {
+        let start = plan.armedAt ?? plan.wakeTime.addingTimeInterval(-8 * 3600)
+        let total = max(60, plan.wakeTime.timeIntervalSince(start))
+        let progress = now.timeIntervalSince(start) / total
+        return GlowCard {
+            HStack {
+                StatusPill(text: "דרוך", color: Theme.success, pulsing: true)
+                Spacer()
+                Text(HebrewTime.until(plan.wakeTime.timeIntervalSince(now)))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            SunriseDial(progress: progress)
+                .frame(height: 120)
+                .padding(.top, Theme.Space.xs)
+            VStack(spacing: 2) {
+                Text(HebrewTime.clock(plan.wakeTime))
+                    .font(Theme.clockFont(76))
+                    .foregroundStyle(
+                        LinearGradient(colors: [Theme.text, Theme.text.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                    )
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityLabel("השכמה ב-\(HebrewTime.clock(plan.wakeTime))")
+                Text(HebrewTime.dayLine(plan.wakeTime, now: now))
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textMuted)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, -Theme.Space.l)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Theme.Space.s) {
+                    InfoChip(icon: model.settings.sound.icon, text: model.settings.sound.title)
+                    InfoChip(icon: "repeat", text: "כל \(HebrewTime.minutes(model.settings.repeatMinutes))")
+                    InfoChip(icon: "flame.fill", text: plan.intensity.title)
                     if model.settings.surpriseCheck {
-                        factRow(icon: "eye", text: "בדיקת פתע כמה דקות אחרי שתקום")
+                        InfoChip(icon: "eye.fill", text: "בדיקת פתע")
                     }
-                case .verified:
-                    StatusPill(text: "קמת", color: Theme.success)
-                    Text("קמת ב-\(HebrewTime.clock(plan.verifiedAt ?? now))")
-                        .font(.title.weight(.bold))
-                        .foregroundStyle(Theme.text)
-                    HelperText(text: "בדיקת פתע בדרך. אל תחזור למיטה, הוא יבדוק אותך.")
-                case .done:
-                    StatusPill(text: "הבוקר הצליח", color: Theme.success)
-                    Text("קמת ב-\(HebrewTime.clock(plan.verifiedAt ?? now))")
-                        .font(.title.weight(.bold))
-                        .foregroundStyle(Theme.text)
-                    HelperText(text: "עברת גם את בדיקת הפתע. אפשר להגדיר כבר את ההשכמה הבאה.")
                 }
-            } else {
-                VStack(spacing: Theme.Space.m) {
-                    Image(systemName: "moon.stars.fill")
-                        .font(.system(size: 40))
-                        .foregroundStyle(Theme.accent)
-                        .padding(.bottom, Theme.Space.xs)
-                    Text("עוד לא הגדרת השכמה")
-                        .font(.title3.weight(.bold))
+            }
+            .padding(.top, Theme.Space.xs)
+        }
+    }
+
+    private func morningHero(_ plan: WakePlan, now: Date) -> some View {
+        GlowCard {
+            HStack(spacing: Theme.Space.l) {
+                ZStack {
+                    Circle().fill(Theme.success.opacity(0.14)).frame(width: 64, height: 64)
+                    Image(systemName: plan.phase == .done ? "checkmark.seal.fill" : "sun.max.fill")
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(plan.phase == .done ? Theme.success : Theme.accent)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("קמת ב-\(HebrewTime.clock(plan.verifiedAt ?? now))")
+                        .font(.system(.title2, design: .rounded).weight(.bold))
                         .foregroundStyle(Theme.text)
-                    Text("תגיד לי מתי לקום ומה מחכה לך מחר, ואני כבר אדאג שתקום. בשם שלך, בקול, ובלי לוותר.")
+                    Text(plan.phase == .done
+                         ? "עברת גם את בדיקת הפתע. אפשר כבר להגדיר את ההשכמה הבאה."
+                         : "בדיקת פתע בדרך. אל תחזור למיטה.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.textMuted)
-                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, Theme.Space.l)
             }
         }
     }
 
-    private func factRow(icon: String, text: String) -> some View {
-        HStack(spacing: Theme.Space.m) {
-            Image(systemName: icon)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 20)
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(Theme.text)
+    private func emptyHero(now: Date) -> some View {
+        GlowCard {
+            VStack(spacing: Theme.Space.m) {
+                ZStack {
+                    Circle()
+                        .fill(RadialGradient(colors: [Theme.night.opacity(0.55), .clear], center: .center, startRadius: 4, endRadius: 60))
+                        .frame(width: 120, height: 120)
+                    Image(systemName: "moon.stars.fill")
+                        .font(.system(size: 44))
+                        .foregroundStyle(LinearGradient(colors: [Theme.accent, Theme.accentDeep], startPoint: .top, endPoint: .bottom))
+                }
+                Text("מתי להעיר אותך?")
+                    .font(.system(.title2, design: .rounded).weight(.bold))
+                    .foregroundStyle(Theme.text)
+                Text("תבחר שעה. בבוקר הוא קורא לך בשם, חופר עד שאתה עומד, ובודק שלא חזרת למיטה.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.textMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: Theme.Space.s) {
+                    ForEach(["06:30", "07:00", "07:30", "08:00"], id: \.self) { text in
+                        PresetChip(text: text, selected: false) {
+                            setupTime = SetupRequest(time: SetupSheet.time(from: text))
+                        }
+                    }
+                }
+                .padding(.top, Theme.Space.xs)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Theme.Space.s)
         }
     }
 
     private func planCard(_ plan: WakePlan) -> some View {
         Card {
             HStack {
-                FieldLabel(text: "מה מחכה לך")
+                Label("מה מחכה לך", systemImage: "list.bullet.clipboard.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .labelStyle(TintedIconLabel())
                 Spacer()
                 if let leave = plan.leaveTime {
-                    Label("יציאה ב-\(HebrewTime.clock(leave))", systemImage: "figure.walk")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(Theme.accent)
+                    InfoChip(icon: "figure.walk", text: "יציאה ב-\(HebrewTime.clock(leave))")
                 }
             }
             let text = plan.planText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -210,11 +263,11 @@ struct HomeView: View {
     private var nightTip: some View {
         HStack(alignment: .top, spacing: Theme.Space.m) {
             Image(systemName: "moon.zzz.fill")
-                .foregroundStyle(Theme.night.opacity(1))
+                .foregroundStyle(Theme.night)
                 .font(.body)
             Text(model.settings.nightMode
-                 ? "השאר את האפליקציה פתוחה ברקע (בלי להחליק אותה החוצה), והטלפון בטעינה. כך בבוקר היא תתחיל לדבר בעצמה. גם אם תסגור אותה, הצלצולים יגיעו."
-                 : "מצב לילה כבוי: בבוקר יצלצל שעון, והשיחה תתחיל כשתלחץ על \"דבר איתי\" או תפתח את האפליקציה.")
+                 ? "השאר את האפליקציה פתוחה ברקע (בלי להחליק אותה החוצה) והטלפון בטעינה. כך בדיוק בשעה הוא מתחיל לדבר בעצמו. גם אם תסגור אותה, הצלצולים יגיעו."
+                 : "מצב לילה כבוי: בבוקר יצלצל שעון, והשיחה תתחיל כשתעצור אותו.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -227,11 +280,11 @@ struct HomeView: View {
     private var actions: some View {
         VStack(spacing: Theme.Space.s) {
             if let plan = model.plan, plan.phase == .armed {
-                SecondaryButton(title: "ערוך השכמה", icon: "slider.horizontal.3") { showSetup = true }
+                SecondaryButton(title: "ערוך השכמה", icon: "slider.horizontal.3") { setupTime = SetupRequest(time: nil) }
                 GhostButton(title: "בטל השכמה", icon: "xmark", tint: Theme.danger) { confirmCancel = true }
             } else {
-                PrimaryButton(title: "הגדר השכמה", icon: "alarm.fill") { showSetup = true }
-                GhostButton(title: "נסה שיחה עכשיו", icon: "waveform") { model.startTest() }
+                PrimaryButton(title: "הגדר השכמה", icon: "alarm.fill") { setupTime = SetupRequest(time: nil) }
+                GhostButton(title: "נסה השכמה עכשיו", icon: "waveform") { model.startTest() }
             }
         }
         .padding(.horizontal, Theme.Space.l)
@@ -242,5 +295,15 @@ struct HomeView: View {
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
         )
+    }
+}
+
+/// Label whose icon takes the accent color.
+struct TintedIconLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.icon.foregroundStyle(Theme.accent)
+            configuration.title
+        }
     }
 }

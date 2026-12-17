@@ -25,13 +25,21 @@ final class AppModel: ObservableObject {
     @Published private(set) var micGranted = false
     @Published private(set) var expiry: Date?
     @Published var toast: Toast?
+    /// Screenshot mode (launch argument -qaScreen): demo data, no alarms, no audio.
+    let isQA: Bool
+    @Published var qaSheet: String?
 
     let scheduler = AlarmScheduler()
     private let night = NightKeeper()
     private var nightTimer: Timer?
+    private var wakeTimer: Timer?
+    private var backupTimer: Timer?
     private var isActive = true
 
     private init() {
+        let args = ProcessInfo.processInfo.arguments
+        let qaIndex = args.firstIndex(of: "-qaScreen")
+        isQA = qaIndex != nil
         settings = AppSettings.load()
         plan = WakePlan.load()
         let key = Keychain.readKey()
@@ -40,7 +48,67 @@ final class AppModel: ObservableObject {
         expiry = Provisioning.appExpiration
         refreshPermissions()
         dropStalePlan()
+        if let qaIndex, qaIndex + 1 < args.count {
+            applyQA(args[qaIndex + 1])
+            return
+        }
         if let plan, plan.phase != .done, settings.nightMode { startNight() }
+        scheduleWakeTimer()
+    }
+
+    // MARK: Screenshot mode
+
+    private func applyQA(_ screen: String) {
+        settings.name = "ישראל"
+        settings.onboarded = screen != "onboarding"
+        hasKey = screen != "onboarding"
+        maskedKey = hasKey ? "sk-…X6sA" : ""
+        alarmAccess = .authorized
+        micGranted = screen != "onboarding"
+        expiry = nil
+        let wake = ChainPlanner.nextOccurrence(hour: 7, minute: 0, after: Date())
+        var demo = WakePlan(wakeTime: wake,
+                            planText: "פגישה עם רואה החשבון ב-9:30, לאסוף את הילדים ב-13:00, להתקשר לבנק",
+                            leaveTime: wake.addingTimeInterval(75 * 60),
+                            intensity: .nudnik)
+        demo.armedAt = Date().addingTimeInterval(-wake.timeIntervalSinceNow / 2)
+        switch screen {
+        case "home-armed", "settings":
+            plan = demo
+        case "home-morning":
+            demo.phase = .verified
+            demo.verifiedAt = Date().addingTimeInterval(-300)
+            plan = demo
+        case "wake", "wake-offline", "goodmorning":
+            plan = demo
+            let ctx = Prompts.Context(kind: .wake, name: "ישראל", planText: demo.planText, wakeTime: Date(),
+                                      leaveTime: demo.leaveTime, intensity: .nudnik, now: Date())
+            let session = WakeSession(kind: .wake, context: ctx, apiKey: nil, model: settings.model,
+                                      voice: settings.voice, background: false)
+            switch screen {
+            case "wake":
+                session.applyDemo(status: .listening,
+                                  aiLine: "ישראל, השעה 07:02. יש לך פגישה ב-9:30. רגליים על הרצפה, עכשיו!",
+                                  userLine: "כן כן, אני קם",
+                                  answers: 1,
+                                  analysis: VoiceAnalysis(latency: 1.4, duration: 0.5, level: 0.04),
+                                  verified: false, notice: nil, level: 0.35)
+            case "wake-offline":
+                session.applyDemo(status: .offline,
+                                  aiLine: "ישראל, קום! השעה 07:02.",
+                                  userLine: "",
+                                  answers: 0, analysis: nil, verified: false,
+                                  notice: "אין חיבור לבינה המלאכותית. אני ממשיך בקול של הטלפון.", level: 0.2)
+            default:
+                session.applyDemo(status: .verified, aiLine: "", userLine: "", answers: 3,
+                                  analysis: nil, verified: true, notice: nil, level: 0.1)
+            }
+            activeSession = session
+        default:
+            plan = nil
+        }
+        if screen == "setup" { qaSheet = "setup" }
+        if screen == "settings" { qaSheet = "settings" }
     }
 
     // MARK: Derived
@@ -167,11 +235,13 @@ final class AppModel: ObservableObject {
         if let old = plan { scheduler.cancel(old.chainIDs + old.checkIDs) }
         let times = ChainPlanner.times(start: wakeTime, everyMinutes: settings.repeatMinutes, forMinutes: settings.chainMinutes)
         do {
-            let ids = try await scheduler.schedule(at: times, title: "\(settings.displayName), קום! הגיע הזמן")
+            let ids = try await scheduler.schedule(at: times, title: wakeTitle, sound: nil)
             var p = WakePlan(wakeTime: wakeTime, planText: planText, leaveTime: leaveTime, intensity: intensity)
             p.chainIDs = ids
+            p.armedAt = Date()
             setPlan(p)
             if settings.nightMode { startNight() }
+            scheduleWakeTimer()
             show("ההשכמה נקבעה ל-\(HebrewTime.clock(wakeTime)). לילה טוב, \(settings.displayName)!", .success)
             return true
         } catch {
@@ -185,6 +255,8 @@ final class AppModel: ObservableObject {
         if let p = plan { scheduler.cancel(p.chainIDs + p.checkIDs) }
         setPlan(nil)
         stopNight()
+        wakeTimer?.invalidate()
+        wakeTimer = nil
         show("ההשכמה בוטלה", .info)
     }
 
@@ -197,12 +269,12 @@ final class AppModel: ObservableObject {
         switch p.phase {
         case .armed:
             if now >= p.wakeTime.addingTimeInterval(-5) {
-                kumLog.info("starting wake (\(reason, privacy: .public))")
+                kumLog.notice("starting wake (\(reason, privacy: .public))")
                 startSession(.wake)
             }
         case .verified:
             if let due = p.checkDueAt, now >= due {
-                kumLog.info("starting check (\(reason, privacy: .public))")
+                kumLog.notice("starting check (\(reason, privacy: .public))")
                 startSession(.check)
             }
         case .done:
@@ -229,10 +301,12 @@ final class AppModel: ObservableObject {
                                   model: settings.model, voice: settings.voice, background: !isActive)
         session.onVerified = { [weak self] kind in self?.sessionVerified(kind) }
         activeSession = session
-        session.start()
+        session.start(alarmSound: kind == .test ? nil : settings.sound)
+        if kind != .test { startBackupKeeper() }
     }
 
     private func sessionVerified(_ kind: SessionKind) {
+        stopBackupKeeper()
         switch kind {
         case .wake:
             guard var p = plan else { return }
@@ -247,10 +321,11 @@ final class AppModel: ObservableObject {
                 let times = ChainPlanner.times(start: due, everyMinutes: settings.repeatMinutes, forMinutes: 20)
                 let title = "\(settings.displayName), בדיקת פתע! אתה ער?"
                 Task {
-                    let ids = (try? await scheduler.schedule(at: times, title: title)) ?? []
+                    let ids = (try? await scheduler.schedule(at: times, title: title, sound: nil)) ?? []
                     if var current = plan, current.phase == .verified {
                         current.checkIDs = ids
                         setPlan(current)
+                        scheduleWakeTimer()
                     } else {
                         scheduler.cancel(ids)
                     }
@@ -272,17 +347,98 @@ final class AppModel: ObservableObject {
 
     /// The "close" button after a passed conversation.
     func closeSession() {
+        stopBackupKeeper()
         activeSession?.end()
         activeSession = nil
+        scheduleWakeTimer()
         if let p = plan, p.phase == .verified, settings.nightMode {
             // Stay alive so the surprise check can start talking by itself.
             startNight()
         }
     }
 
+    // MARK: Exact wake time
+
+    private var wakeTitle: String { "\(settings.displayName), קום! הגיע הזמן" }
+
+    /// When the app is alive at the wake time, it starts talking itself, exactly on time.
+    /// Eight seconds before, it moves the system alarms two minutes ahead, so their
+    /// screen does not cover the voice. They stay as the safety net.
+    private func scheduleWakeTimer() {
+        wakeTimer?.invalidate()
+        wakeTimer = nil
+        guard !isQA else { return }
+        guard let p = plan else { return }
+        let target: Date?
+        switch p.phase {
+        case .armed: target = p.wakeTime
+        case .verified: target = p.checkDueAt
+        case .done: target = nil
+        }
+        guard let target, target.addingTimeInterval(-8) > Date() else { return }
+        let timer = Timer(fire: target.addingTimeInterval(-8), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.wakeTimerFired(target: target) }
+        }
+        timer.tolerance = 0
+        RunLoop.main.add(timer, forMode: .common)
+        wakeTimer = timer
+    }
+
+    private func wakeTimerFired(target: Date) {
+        kumLog.notice("wake timer fired")
+        Task {
+            await pushBackupAhead()
+            let wait = max(0, target.timeIntervalSinceNow)
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            evaluate(reason: "wake timer")
+        }
+    }
+
+    /// Re-plans the system alarms to start two minutes from now. While a conversation runs
+    /// this repeats every 90 seconds, so they never ring over it; if the app dies or he
+    /// silences it, the next one rings within two minutes.
+    private func pushBackupAhead() async {
+        guard let p = plan, p.phase != .done else { return }
+        let isCheck = p.phase == .verified
+        let start = Date().addingTimeInterval(120)
+        let plannedEnd = isCheck
+            ? (p.checkDueAt ?? Date()).addingTimeInterval(20 * 60)
+            : p.wakeTime.addingTimeInterval(TimeInterval(settings.chainMinutes * 60))
+        let end = max(plannedEnd, start.addingTimeInterval(20 * 60))
+        let times = ChainPlanner.times(start: start, everyMinutes: settings.repeatMinutes,
+                                       forMinutes: Int(end.timeIntervalSince(start) / 60))
+        let title = isCheck ? "\(settings.displayName), בדיקת פתע! אתה ער?" : wakeTitle
+        scheduler.cancel(isCheck ? p.checkIDs : p.chainIDs)
+        let ids = (try? await scheduler.schedule(at: times, title: title, sound: nil)) ?? []
+        guard var current = plan, current.phase == p.phase else {
+            scheduler.cancel(ids)
+            return
+        }
+        if isCheck { current.checkIDs = ids } else { current.chainIDs = ids }
+        setPlan(current)
+        kumLog.notice("backup alarms moved ahead: \(ids.count)")
+    }
+
+    private func startBackupKeeper() {
+        backupTimer?.invalidate()
+        Task { await pushBackupAhead() }
+        backupTimer = Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let session = self.activeSession, !session.verified, session.kind != .test else { return }
+                Task { await self.pushBackupAhead() }
+            }
+        }
+    }
+
+    private func stopBackupKeeper() {
+        backupTimer?.invalidate()
+        backupTimer = nil
+    }
+
     // MARK: Night
 
     private func startNight() {
+        guard !isQA else { return }
         night.start()
         nightTimer?.invalidate()
         nightTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
@@ -304,11 +460,12 @@ final class AppModel: ObservableObject {
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         isActive = phase == .active
-        guard phase == .active else { return }
+        guard phase == .active, !isQA else { return }
         refreshPermissions()
         expiry = Provisioning.appExpiration
         dropStalePlan()
         activeSession?.appBecameActive()
+        scheduleWakeTimer()
         evaluate(reason: "foreground")
     }
 

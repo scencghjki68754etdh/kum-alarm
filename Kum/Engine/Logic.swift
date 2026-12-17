@@ -24,6 +24,7 @@ struct WakePlan: Codable, Equatable {
     var checkIDs: [UUID] = []
     var verifiedAt: Date?
     var checkDueAt: Date?
+    var armedAt: Date?
 
     private static let key = "kum.plan.v1"
 
@@ -101,6 +102,50 @@ enum WakeGuard {
             return (false, "מוקדם מדי: עברו רק \(Int(elapsed)) שניות. המשך לדבר איתו ולבדוק שהוא באמת ער.")
         }
         return (true, "אושר. תגיד לו בוקר טוב בקצרה.")
+    }
+}
+
+/// What the app measures in each of his answers. The voice model also hears the tone itself;
+/// these numbers are a second, objective opinion, and only clear answers count.
+struct VoiceAnalysis: Equatable {
+    enum Loudness: Equatable { case weak, medium, strong }
+
+    /// Seconds from the end of the voice to the start of his answer (0 if he cut in). nil = unknown.
+    let latency: Double?
+    /// How long he spoke, in seconds.
+    let duration: Double
+    /// Average microphone level while he spoke, 0...1.
+    let level: Float
+
+    var loudness: Loudness {
+        if level >= 0.18 { return .strong }
+        if level >= 0.06 { return .medium }
+        return .weak
+    }
+
+    var quick: Bool { (latency ?? 0) <= 6 }
+    var long: Bool { duration >= 0.6 }
+
+    /// A clear answer: long enough, loud enough, and not after a long pause.
+    var clear: Bool { long && loudness != .weak && quick }
+
+    var loudnessText: String {
+        switch loudness {
+        case .weak: return "חלשה (נשמע כמו לחישה או מלמול מהמיטה)"
+        case .medium: return "בינונית"
+        case .strong: return "חזקה"
+        }
+    }
+
+    /// The note the voice model gets after each answer.
+    func note(clearCount: Int, required: Int) -> String {
+        var parts: [String] = []
+        if let latency { parts.append("זמן תגובה \(String(format: "%.1f", latency)) שניות" + (quick ? "" : " (איטי מאוד)")) }
+        parts.append("משך \(String(format: "%.1f", duration)) שניות" + (long ? "" : " (קצר מדי)"))
+        parts.append("עוצמה " + loudnessText)
+        let verdict = clear ? "התשובה נספרה כברורה" : "התשובה לא נספרה"
+        return "[מערכת: ניתוח הקול של התשובה: " + parts.joined(separator: ", ") + ". " + verdict
+            + ". תשובות ברורות עד עכשיו: \(clearCount) מתוך \(required). תקשיב גם לטון שלו ותענה לו עכשיו.]"
     }
 }
 

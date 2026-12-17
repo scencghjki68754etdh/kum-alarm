@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.1"
+    CURRENT_PROJECT_VERSION: "2"
 targets:
   Kum:
     type: application
@@ -40,7 +40,30 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Kum.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Kum
         BUNDLE_LOADER: $(TEST_HOST)
         TARGETED_DEVICE_FAMILY: "1"
+  KumUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: KumUITests
+    dependencies:
+      - target: Kum
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.israel.kum.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Kum
+        TARGETED_DEVICE_FAMILY: "1"
 schemes:
+  KumQA:
+    build:
+      targets:
+        Kum: all
+        KumTests: [test]
+        KumUITests: [test]
+    test:
+      targets:
+        - KumTests
+        - KumUITests
   Kum:
     build:
       targets:

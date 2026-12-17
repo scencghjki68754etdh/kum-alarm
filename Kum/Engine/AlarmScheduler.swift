@@ -34,12 +34,14 @@ final class AlarmScheduler {
     }
 
     /// Schedules one alarm per date. Returns their ids (to cancel later).
-    func schedule(at dates: [Date], title: String) async throws -> [UUID] {
+    /// `sound` is a file in the app bundle; nil keeps the iPhone's own loud alarm sound,
+    /// which is the most reliable one.
+    func schedule(at dates: [Date], title: String, sound: String?) async throws -> [UUID] {
         var ids: [UUID] = []
         do {
             for date in dates where date > Date() {
                 let id = UUID()
-                _ = try await manager.schedule(id: id, configuration: configuration(at: date, title: title, id: id))
+                _ = try await manager.schedule(id: id, configuration: configuration(at: date, title: title, id: id, sound: sound))
                 ids.append(id)
             }
         } catch {
@@ -63,32 +65,33 @@ final class AlarmScheduler {
         return Set(alarms.map(\.id))
     }
 
-    private func configuration(at date: Date, title: String, id: UUID) -> AlarmManager.AlarmConfiguration<KumAlarmMetadata> {
-        let talk = AlarmButton(text: "דבר איתי", textColor: Theme.accent, systemImageName: "waveform")
+    /// One button only. "Stop" does not let him off: it opens the app, and the voice starts.
+    private func configuration(at date: Date, title: String, id: UUID, sound: String?) -> AlarmManager.AlarmConfiguration<KumAlarmMetadata> {
         let alert: AlarmPresentation.Alert
         if #available(iOS 27.0, *) {
             alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: title),
-                                            secondaryButton: talk,
-                                            secondaryButtonBehavior: .custom)
+                                            secondaryButton: nil,
+                                            secondaryButtonBehavior: nil)
         } else {
             let stop = AlarmButton(text: "עצור", textColor: .white, systemImageName: "stop.circle")
             alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: title),
                                             stopButton: stop,
-                                            secondaryButton: talk,
-                                            secondaryButtonBehavior: .custom)
+                                            secondaryButton: nil,
+                                            secondaryButtonBehavior: nil)
         }
         let attributes = AlarmAttributes<KumAlarmMetadata>(presentation: AlarmPresentation(alert: alert),
                                                           metadata: KumAlarmMetadata(),
                                                           tintColor: Theme.accent)
+        let alertSound: AlertConfiguration.AlertSound = sound.map { .named($0) } ?? .default
         return .alarm(schedule: .fixed(date),
                       attributes: attributes,
-                      stopIntent: nil,
-                      secondaryIntent: OpenKumIntent(alarmID: id.uuidString),
-                      sound: .default)
+                      stopIntent: OpenKumIntent(alarmID: id.uuidString),
+                      secondaryIntent: nil,
+                      sound: alertSound)
     }
 }
 
-/// The "דבר איתי" button on the alarm: opens the app, which starts the conversation.
+/// Runs when the alarm is stopped: opens the app, which starts the conversation at once.
 struct OpenKumIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "פתח את קום"
     static var description = IntentDescription("פותח את השעון המעורר ומתחיל לדבר")

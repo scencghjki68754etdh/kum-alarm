@@ -127,7 +127,7 @@ final class RealtimeTests: XCTestCase {
     }
 
     func testSessionUpdateShape() throws {
-        let msg = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", withTranscription: true)
+        let msg = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", level: 0)
         XCTAssertEqual(msg["type"] as? String, "session.update")
         let session = try XCTUnwrap(msg["session"] as? [String: Any])
         XCTAssertEqual(session["type"] as? String, "realtime")
@@ -138,9 +138,24 @@ final class RealtimeTests: XCTestCase {
         XCTAssertNotNil(input["transcription"])
         XCTAssertTrue(JSONSerialization.isValidJSONObject(msg))
 
-        let bare = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", withTranscription: false)
+        let bare = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", level: 1)
         let bareInput = ((bare["session"] as? [String: Any])?["audio"] as? [String: Any])?["input"] as? [String: Any]
         XCTAssertNil(bareInput?["transcription"])
+        XCTAssertNotNil((bareInput?["turn_detection"] as? [String: Any])?["threshold"])
+
+        let minimal = RealtimeMessages.sessionUpdate(instructions: "x", voice: "ash", level: 2)
+        let minimalSession = try XCTUnwrap(minimal["session"] as? [String: Any])
+        let minimalInput = (minimalSession["audio"] as? [String: Any])?["input"] as? [String: Any]
+        XCTAssertNil(minimalInput?["transcription"])
+        XCTAssertNil((minimalInput?["turn_detection"] as? [String: Any])?["threshold"])
+        XCTAssertEqual(((minimalSession["audio"] as? [String: Any])?["output"] as? [String: Any])?["voice"] as? String, "ash")
+        XCTAssertNotNil(minimalSession["instructions"])
+        XCTAssertNotNil(minimalSession["tools"])
+    }
+
+    func testEveryEventHasALogName() {
+        XCTAssertEqual(RealtimeEvent.functionCall(name: "confirm_awake", callID: "c", arguments: "{}").logName, "function.confirm_awake")
+        XCTAssertEqual(RealtimeEvent.error(message: "m", code: "x", param: "session.audio").logName, "error(x, session.audio)")
     }
 
     func testFunctionOutputIsJSONString() throws {
@@ -149,6 +164,31 @@ final class RealtimeTests: XCTestCase {
         let output = try XCTUnwrap(item["output"] as? String)
         let parsed = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
         XCTAssertEqual(parsed?["accepted"] as? Bool, false)
+    }
+}
+
+final class VoiceAnalysisTests: XCTestCase {
+    func testClearAnswerCounts() {
+        let a = VoiceAnalysis(latency: 1.2, duration: 2.0, level: 0.25)
+        XCTAssertTrue(a.clear)
+        XCTAssertEqual(a.loudness, .strong)
+        XCTAssertTrue(a.note(clearCount: 1, required: 3).contains("נספרה כברורה"))
+    }
+
+    func testMumbleWhisperOrSlowDoesNotCount() {
+        XCTAssertFalse(VoiceAnalysis(latency: 1, duration: 0.3, level: 0.3).clear)      // too short
+        XCTAssertFalse(VoiceAnalysis(latency: 1, duration: 2, level: 0.02).clear)       // whisper from bed
+        XCTAssertFalse(VoiceAnalysis(latency: 9, duration: 2, level: 0.3).clear)        // long pause first
+        XCTAssertTrue(VoiceAnalysis(latency: nil, duration: 1, level: 0.1).clear)       // unknown latency is not held against him
+        XCTAssertTrue(VoiceAnalysis(latency: 9, duration: 2, level: 0.3).note(clearCount: 0, required: 3).contains("לא נספרה"))
+    }
+
+    func testKickoffNamesHimAndSetsTheTone() {
+        let text = Prompts.kickoff(kind: .wake, name: "ישראל", now: Date())
+        XCTAssertTrue(text.contains("ישראל"))
+        XCTAssertTrue(text.contains("בלי שיחת חולין"))
+        XCTAssertTrue(Prompts.instructions(Prompts.Context(kind: .wake, name: "ישראל", planText: "", wakeTime: nil,
+                                                           leaveTime: nil, intensity: .nudnik, now: Date())).contains("ניתוח הקול"))
     }
 }
 

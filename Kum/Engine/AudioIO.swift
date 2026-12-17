@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 
 /// Microphone in (PCM16, 24 kHz, mono) and voice out, on one AVAudioEngine.
@@ -6,12 +7,17 @@ final class AudioIO {
     var onMicChunk: ((Data) -> Void)?
     var onInputLevel: ((Float) -> Void)?
     var onOutputLevel: ((Float) -> Void)?
+    /// The voice finished speaking (all queued audio played).
+    var onPlaybackIdle: (() -> Void)?
 
     private(set) var micRunning = false
     private(set) var started = false
 
     private var engine = AVAudioEngine()
     private var player = AVAudioPlayerNode()
+    private var fxPlayer = AVAudioPlayerNode()
+    private let fxFormat = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+    private static var fxCache: [String: AVAudioPCMBuffer] = [:]
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     private let wireFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
     private var converter: AVAudioConverter?
@@ -45,6 +51,8 @@ final class AudioIO {
         } else {
             try session.setCategory(.playback, mode: .spokenAudio, options: background ? [.mixWithOthers] : [])
         }
+        // Let the phone vibrate while the mic is open.
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         try session.setActive(true)
     }
 
@@ -63,8 +71,11 @@ final class AudioIO {
         stop()
         engine = AVAudioEngine()
         player = AVAudioPlayerNode()
+        fxPlayer = AVAudioPlayerNode()
         engine.attach(player)
+        engine.attach(fxPlayer)
         engine.connect(player, to: engine.mainMixerNode, format: outFormat)
+        engine.connect(fxPlayer, to: engine.mainMixerNode, format: fxFormat)
 
         var micOK = false
         if withMic && AudioIO.micPermissionGranted {
@@ -83,6 +94,7 @@ final class AudioIO {
         engine.prepare()
         try engine.start()
         player.play()
+        fxPlayer.play()
         micRunning = micOK
         started = true
     }
@@ -91,6 +103,7 @@ final class AudioIO {
         if started {
             if micRunning { engine.inputNode.removeTap(onBus: 0) }
             player.stop()
+            fxPlayer.stop()
             engine.stop()
         }
         lock.lock()
@@ -110,12 +123,51 @@ final class AudioIO {
             try AVAudioSession.sharedInstance().setActive(true)
             try engine.start()
             player.play()
+            fxPlayer.play()
         } catch {
             kumLog.error("engine resume failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     var engineRunning: Bool { started && engine.isRunning }
+
+    // MARK: Alarm sounds
+
+    /// Plays one of the bundled alarm sounds over everything else. Returns its length in seconds.
+    @discardableResult
+    func playEffect(_ file: String, volume: Float = 1) -> TimeInterval {
+        guard started, let buffer = AudioIO.effectBuffer(file) else { return 0 }
+        fxPlayer.volume = volume
+        fxPlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
+        if !fxPlayer.isPlaying { fxPlayer.play() }
+        return Double(buffer.frameLength) / buffer.format.sampleRate
+    }
+
+    func stopEffect() {
+        guard started else { return }
+        fxPlayer.stop()
+        fxPlayer.play()
+    }
+
+    static func effectBuffer(_ file: String) -> AVAudioPCMBuffer? {
+        if let cached = fxCache[file] { return cached }
+        let name = (file as NSString).deletingPathExtension
+        let ext = (file as NSString).pathExtension
+        guard let url = Bundle.main.url(forResource: name, withExtension: ext.isEmpty ? "wav" : ext),
+              let audioFile = try? AVAudioFile(forReading: url),
+              let buffer = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat,
+                                            frameCapacity: AVAudioFrameCount(audioFile.length)) else {
+            kumLog.error("missing sound \(file, privacy: .public)")
+            return nil
+        }
+        do { try audioFile.read(into: buffer) } catch { return nil }
+        fxCache[file] = buffer
+        return buffer
+    }
+
+    static func vibrate() {
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+    }
 
     // MARK: Mic
 
@@ -177,7 +229,10 @@ final class AudioIO {
             }
             let idle = self.pendingBuffers == 0
             self.lock.unlock()
-            if idle { self.onOutputLevel?(0) }
+            if idle {
+                self.onOutputLevel?(0)
+                self.onPlaybackIdle?()
+            }
         }
         if !player.isPlaying { player.play() }
     }

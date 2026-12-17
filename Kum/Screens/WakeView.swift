@@ -7,20 +7,38 @@ struct WakeView: View {
     @ObservedObject var session: WakeSession
     @FocusState private var mathFocused: Bool
 
+    init(session: WakeSession) {
+        self.session = session
+    }
+
+    private var dawn: Double {
+        if session.verified { return 1 }
+        let need = max(1, session.requiredAnswers)
+        return 0.7 * Double(min(session.answers, need)) / Double(need)
+    }
+
     var body: some View {
         ZStack {
-            NightSky(dawn: session.verified ? 0.5 : 0.28 + Double(session.level) * 0.25)
-                .animation(.easeOut(duration: 0.3), value: session.level)
+            DawnSky(progress: dawn, level: Double(session.level))
             VolumeHost().frame(width: 1, height: 1).opacity(0.01)
 
             VStack(spacing: 0) {
                 topBar
-                Spacer(minLength: Theme.Space.m)
-                Orb(level: session.verified ? 0.1 : session.level,
-                    tone: session.verified ? Theme.success : Theme.accent,
-                    calm: session.verified)
-                    .frame(height: 280)
-                Spacer(minLength: Theme.Space.m)
+                headline
+                    .padding(.top, Theme.Space.xl)
+                Spacer(minLength: Theme.Space.s)
+                ZStack {
+                    ProgressRing(segments: session.requiredAnswers,
+                                 filled: session.verified ? session.requiredAnswers : session.answers,
+                                 tint: session.verified ? Theme.success : Theme.accent)
+                        .frame(width: 262, height: 262)
+                    Orb(level: session.verified ? 0.1 : session.level,
+                        tone: session.verified ? Theme.success : Theme.accent,
+                        calm: session.verified)
+                        .scaleEffect(0.74)
+                }
+                .frame(height: 280)
+                Spacer(minLength: Theme.Space.s)
                 if session.verified {
                     goodMorning
                 } else {
@@ -34,9 +52,11 @@ struct WakeView: View {
         .interactiveDismissDisabled()
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .sensoryFeedback(.success, trigger: session.verified)
+        .sensoryFeedback(.impact(weight: .medium), trigger: session.answers)
         .task {
             // Loud on purpose: raise the media volume on a real wake-up (not on a daytime test).
-            guard session.kind != .test else { return }
+            guard session.kind != .test, !model.isQA else { return }
             try? await Task.sleep(nanoseconds: 500_000_000)
             while !Task.isCancelled && !session.verified {
                 VolumeBooster.raise()
@@ -53,12 +73,42 @@ struct WakeView: View {
             Spacer()
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 Text(HebrewTime.clock(ctx.date))
-                    .font(Theme.clockFont(22))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.clockFont(20))
+                    .foregroundStyle(Theme.text.opacity(0.85))
                     .environment(\.layoutDirection, .leftToRight)
             }
         }
-        .padding(.top, Theme.Space.l)
+        .padding(.top, Theme.Space.m)
+    }
+
+    private var headline: some View {
+        VStack(spacing: 6) {
+            Text(headlineText)
+                .font(.system(size: 38, weight: .heavy, design: .rounded))
+                .foregroundStyle(LinearGradient(colors: [.white, Theme.accent.opacity(0.95)], startPoint: .top, endPoint: .bottom))
+                .multilineTextAlignment(.center)
+                .minimumScaleFactor(0.6)
+                .lineLimit(1)
+            Text(subline)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.textMuted)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var headlineText: String {
+        let name = model.settings.displayName
+        switch session.kind {
+        case .wake: return session.verified ? "בוקר טוב, \(name)" : "\(name), קום!"
+        case .check: return session.verified ? "מעולה, \(name)" : "בדיקת פתע!"
+        case .test: return session.verified ? "הניסיון עבר" : "\(name), קום!"
+        }
+    }
+
+    private var subline: String {
+        if session.verified { return "אתה ער. עכשיו לא חוזרים למיטה." }
+        let left = max(0, session.requiredAnswers - session.answers)
+        return left > 0 ? "עוד \(left) תשובות ברורות כדי שאשתוק" : "עוד רגע… תוכיח שאתה עומד"
     }
 
     private var statusText: String {
@@ -85,29 +135,42 @@ struct WakeView: View {
     // MARK: Conversation
 
     private var conversation: some View {
-        VStack(spacing: Theme.Space.l) {
-            Text(session.aiLine.isEmpty ? "\(model.settings.displayName)…" : session.aiLine)
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(Theme.text)
-                .multilineTextAlignment(.center)
-                .lineLimit(5)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, minHeight: 100)
-                .contentTransition(.opacity)
-                .animation(Theme.ease, value: session.aiLine)
-
-            if !session.userLine.isEmpty {
-                Text("אתה: " + session.userLine)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.textMuted)
-                    .lineLimit(2)
+        VStack(spacing: Theme.Space.m) {
+            VStack(spacing: Theme.Space.s) {
+                Text(session.aiLine.isEmpty ? "\(model.settings.displayName)…" : session.aiLine)
+                    .font(.system(.title3, design: .rounded).weight(.semibold))
+                    .foregroundStyle(Theme.text)
                     .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .contentTransition(.opacity)
+                    .animation(Theme.ease, value: session.aiLine)
+                if !session.userLine.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.wave.2.fill")
+                            .font(.caption)
+                            .foregroundStyle(Theme.success)
+                        Text(session.userLine)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textMuted)
+                            .lineLimit(2)
+                    }
+                }
             }
+            .padding(Theme.Space.l)
+            .frame(maxWidth: .infinity)
+            .background(.ultraThinMaterial.opacity(0.55), in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
 
             if session.isOffline {
                 offlinePanel
             } else {
-                progressPanel
+                if let analysis = session.lastAnalysis {
+                    AnalysisRow(analysis: analysis)
+                        .transition(.opacity)
+                }
+                micHint
             }
 
             if session.kind == .test {
@@ -116,30 +179,25 @@ struct WakeView: View {
         }
     }
 
-    private var progressPanel: some View {
-        VStack(spacing: Theme.Space.m) {
-            HStack(spacing: 6) {
-                ForEach(0..<session.requiredAnswers, id: \.self) { i in
-                    Capsule()
-                        .fill(i < session.answers ? Theme.accent : Theme.borderStrong)
-                        .frame(width: 30, height: 6)
-                        .animation(Theme.ease, value: session.answers)
-                }
+    @ViewBuilder private var micHint: some View {
+        if !model.micGranted {
+            Button {
+                Task { await model.requestMic() }
+            } label: {
+                Label("אשר מיקרופון כדי לענות לו", systemImage: "mic.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
             }
-            .accessibilityLabel("ענית \(min(session.answers, session.requiredAnswers)) מתוך \(session.requiredAnswers)")
-            if !model.micGranted {
-                Button {
-                    Task { await model.requestMic() }
-                } label: {
-                    Label("אשר מיקרופון כדי לענות לו", systemImage: "mic.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
-                }
-            } else if !session.micActive {
-                HelperText(text: "פתח את המסך כדי לענות לו בקול.")
-            } else {
-                HelperText(text: "תענה לו כמו מי שבאמת ער. רק ככה הוא ישתוק.")
-                    .multilineTextAlignment(.center)
+        } else if !session.micActive {
+            HelperText(text: "פתח את המסך כדי לענות לו בקול.")
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "mic.fill")
+                    .font(.caption)
+                    .foregroundStyle(session.status == .listening ? Theme.success : Theme.textMuted)
+                Text("תענה לו בקול, כמו מי שבאמת ער")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textMuted)
             }
         }
     }
@@ -185,30 +243,27 @@ struct WakeView: View {
 
     private var goodMorning: some View {
         VStack(spacing: Theme.Space.m) {
-            Image(systemName: "sun.max.fill")
-                .font(.system(size: 34))
-                .foregroundStyle(Theme.accent)
-            Text(goodTitle)
-                .font(.largeTitle.weight(.bold))
-                .foregroundStyle(Theme.text)
-                .multilineTextAlignment(.center)
             Text(goodSubtitle)
                 .font(.body)
-                .foregroundStyle(Theme.textMuted)
+                .foregroundStyle(Theme.text.opacity(0.85))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+            if let plan = model.plan, !plan.planText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, session.kind == .wake {
+                Card {
+                    Label("היום שלך", systemImage: "list.bullet.clipboard.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .labelStyle(TintedIconLabel())
+                    Text(plan.planText)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.textMuted)
+                        .lineLimit(3)
+                }
+            }
             PrimaryButton(title: "יאללה, יום טוב", icon: "checkmark") { model.closeSession() }
-                .padding(.top, Theme.Space.s)
+                .padding(.top, Theme.Space.xs)
         }
         .transition(.opacity.combined(with: .move(edge: .bottom)))
-    }
-
-    private var goodTitle: String {
-        switch session.kind {
-        case .wake: return "בוקר טוב, \(model.settings.displayName)"
-        case .check: return "מעולה, אתה ער"
-        case .test: return "הניסיון עבר"
-        }
     }
 
     private var goodSubtitle: String {
@@ -219,6 +274,41 @@ struct WakeView: View {
         case .check: return "עברת את בדיקת הפתע. יום מוצלח!"
         case .test: return "ככה זה יישמע בבוקר. נתראה מחר."
         }
+    }
+}
+
+// MARK: - Voice analysis
+
+/// What the app measured in his last answer, so he sees why it did or did not count.
+struct AnalysisRow: View {
+    let analysis: VoiceAnalysis
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s) {
+            item(ok: analysis.quick, icon: "timer",
+                 text: analysis.latency.map { String(format: "תגובה %.1f ש׳", $0) } ?? "תגובה")
+            item(ok: analysis.loudness != .weak, icon: "waveform",
+                 text: analysis.loudness == .strong ? "קול חזק" : analysis.loudness == .medium ? "קול בינוני" : "קול חלש")
+            item(ok: analysis.long, icon: "text.bubble", text: String(format: "%.1f ש׳ דיבור", analysis.duration))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(analysis.clear ? "התשובה האחרונה נספרה" : "התשובה האחרונה לא נספרה")
+    }
+
+    private func item(ok: Bool, icon: String, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundStyle(ok ? Theme.success : Theme.danger)
+            Text(text)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .font(.caption.weight(.semibold))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background((ok ? Theme.success : Theme.danger).opacity(0.10), in: Capsule())
+        .overlay(Capsule().strokeBorder((ok ? Theme.success : Theme.danger).opacity(0.25)))
     }
 }
 

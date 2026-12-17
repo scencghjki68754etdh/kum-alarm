@@ -26,7 +26,13 @@ struct SettingsView: View {
                 KeySection(newKey: $newKey, keyResult: $keyResult, testing: $testing,
                            showScanner: $showScanner, confirmDelete: $confirmDelete)
 
-                Section("הקול") {
+                Section("הקול והצליל") {
+                    Picker("צליל השכמה", selection: $model.settings.sound) {
+                        ForEach(AlarmSound.allCases) { Text($0.title).tag($0) }
+                    }
+                    .onChange(of: model.settings.sound) { _, newValue in
+                        SoundPreview.play(newValue.fileName)
+                    }
                     Picker("קול", selection: $model.settings.voice) {
                         ForEach(VoiceOption.allCases) { Text($0.title).tag($0.rawValue) }
                     }

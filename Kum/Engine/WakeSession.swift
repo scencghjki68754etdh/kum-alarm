@@ -15,7 +15,9 @@ final class WakeSession: ObservableObject, Identifiable {
     @Published private(set) var aiLine = ""
     @Published private(set) var userLine = ""
     @Published private(set) var level: Float = 0
+    /// Clear answers (the ones that count).
     @Published private(set) var answers = 0
+    @Published private(set) var lastAnalysis: VoiceAnalysis?
     @Published private(set) var micActive = false
     @Published private(set) var verified = false
     @Published private(set) var notice: String?
@@ -50,7 +52,8 @@ final class WakeSession: ObservableObject, Identifiable {
     private var userSpeaking = false
     private var speechStartMs: Int?
     private var transcriptBuffer = ""
-    private var withTranscription = true
+    private var configLevel = 0
+    private var configConfirmed = false
     private var nudgeCount = 0
     private var reconnects = 0
     private var interruptedAt: Date?
@@ -58,6 +61,15 @@ final class WakeSession: ObservableObject, Identifiable {
     private var ended = false
     private var shutDown = false
     private var offlineIndex = 0
+    private var alarmSound: AlarmSound?
+    private var voiceQuietSince: Date?
+    private var speechStartedAt: Date?
+    private var answerLatency: Double?
+    private var levelSum: Float = 0
+    private var levelCount = 0
+    private var introUntil = Date.distantPast
+    private var micOpen = false
+    private var effectPlaying = false
     private var lastOfflineLine = Date.distantPast
 
     init(kind: SessionKind, context: Prompts.Context, apiKey: String?, model: String, voice: String, background: Bool) {
@@ -73,10 +85,18 @@ final class WakeSession: ObservableObject, Identifiable {
 
     // MARK: Lifecycle
 
-    func start() {
-        kumLog.info("session start kind=\(self.kind.rawValue, privacy: .public) background=\(self.background)")
+    func start(alarmSound: AlarmSound? = nil) {
+        self.alarmSound = alarmSound
+        kumLog.notice("session start kind=\(self.kind.rawValue, privacy: .public) background=\(self.background)")
         observeAudioSession()
         startAudio()
+        if let sound = alarmSound {
+            // The alarm sound first, loud; the voice comes in over it after a few seconds.
+            let length = audio.playEffect(sound.fileName)
+            effectPlaying = length > 0
+            introUntil = Date().addingTimeInterval(min(length, 5))
+            AudioIO.vibrate()
+        }
         if let key = apiKey, !key.isEmpty {
             connect()
         } else {
@@ -143,7 +163,11 @@ final class WakeSession: ObservableObject, Identifiable {
         }
         audio.onInputLevel = { @Sendable [weak self] value in
             guard let self else { return }
-            Task { @MainActor in self.setLevel(value) }
+            Task { @MainActor in self.micLevel(value) }
+        }
+        audio.onPlaybackIdle = { @Sendable [weak self] in
+            guard let self else { return }
+            Task { @MainActor in self.voiceQuietSince = Date() }
         }
         audio.onOutputLevel = { @Sendable [weak self] value in
             guard let self else { return }
@@ -155,8 +179,16 @@ final class WakeSession: ObservableObject, Identifiable {
         level = max(value, level * 0.6)
     }
 
+    private func micLevel(_ value: Float) {
+        setLevel(value)
+        if userSpeaking {
+            levelSum += value
+            levelCount += 1
+        }
+    }
+
     private func sendMic(_ data: Data) {
-        guard sessionReady, !shutDown, !verified else { return }
+        guard sessionReady, micOpen, !shutDown, !verified else { return }
         client?.send(RealtimeMessages.appendAudio(data))
     }
 
@@ -176,7 +208,7 @@ final class WakeSession: ObservableObject, Identifiable {
         switch type {
         case .began:
             interruptedAt = Date()
-            kumLog.info("audio interrupted")
+            kumLog.notice("audio interrupted")
         case .ended:
             interruptedAt = nil
             audio.resumeIfNeeded()
@@ -205,17 +237,32 @@ final class WakeSession: ObservableObject, Identifiable {
 
     private func sendSessionUpdate() {
         context.now = Date()
+        kumLog.notice("session.update level=\(self.configLevel) voice=\(self.voice, privacy: .public)")
         client?.send(RealtimeMessages.sessionUpdate(instructions: Prompts.instructions(context),
                                                     voice: voice,
-                                                    withTranscription: withTranscription))
+                                                    level: configLevel))
+    }
+
+    /// The server refused a session setting: start a fresh connection with fewer settings,
+    /// so the voice and the instructions still apply (the voice cannot change mid-session).
+    private func restartWithFewerSettings() {
+        configLevel += 1
+        kumLog.notice("restart with config level \(self.configLevel)")
+        client?.disconnect()
+        client = nil
+        sessionReady = false
+        configConfirmed = false
+        audio.interruptPlayback()
+        connect()
     }
 
     private func kickoff() {
         let text = reconnects == 0
-            ? Prompts.kickoff(kind: kind)
-            : "[מערכת: החיבור נותק וחזר. תמשיך להעיר אותו מאיפה שעצרת.]"
+            ? Prompts.kickoff(kind: kind, name: context.name, now: Date())
+            : "[מערכת: החיבור נותק וחזר. תמשיך להעיר את \(context.name) מאיפה שעצרת, באותו סגנון.]"
         client?.send(RealtimeMessages.systemNote(text))
         requestResponse()
+        micOpen = true
     }
 
     private func requestResponse() {
@@ -228,15 +275,34 @@ final class WakeSession: ObservableObject, Identifiable {
     private func handle(_ event: RealtimeEvent) {
         guard !shutDown else { return }
         switch event {
+        case .audioDelta, .transcriptDelta: break
+        default: kumLog.notice("rt \(event.logName, privacy: .public)")
+        }
+        switch event {
         case .sessionCreated:
+            // Settings first, then speak at once: the server handles events in order,
+            // so the first words already use the voice and the instructions.
             sendSessionUpdate()
-        case .sessionUpdated:
-            if !sessionReady {
-                sessionReady = true
-                reconnectsResetIfStable()
+            sessionReady = true
+            reconnectsResetIfStable()
+            let wait = introUntil.timeIntervalSinceNow
+            if wait <= 0 {
                 kickoff()
+            } else {
+                let current = client
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    guard let self, !self.shutDown, self.client === current else { return }
+                    self.kickoff()
+                }
             }
+        case .sessionUpdated:
+            configConfirmed = true
         case .audioDelta(let itemID, let data):
+            if effectPlaying {
+                audio.stopEffect()
+                effectPlaying = false
+            }
             audio.play(pcm16: data, itemID: itemID)
             if status != .verified { status = .speaking }
             lastActivity = Date()
@@ -252,6 +318,16 @@ final class WakeSession: ObservableObject, Identifiable {
         case .speechStarted(_, let startMs):
             userSpeaking = true
             speechStartMs = startMs
+            speechStartedAt = Date()
+            levelSum = 0
+            levelCount = 0
+            if audio.isSpeaking {
+                answerLatency = 0          // he cut in: quick
+            } else if let quiet = voiceQuietSince {
+                answerLatency = max(0, Date().timeIntervalSince(quiet))
+            } else {
+                answerLatency = nil
+            }
             if let cut = audio.interruptPlayback(), cut.playedMs > 0 {
                 client?.send(RealtimeMessages.truncate(itemID: cut.itemID, audioEndMs: cut.playedMs))
             }
@@ -259,13 +335,24 @@ final class WakeSession: ObservableObject, Identifiable {
             lastActivity = Date()
         case .speechStopped(let endMs):
             userSpeaking = false
-            if let s = speechStartMs, let e = endMs {
-                if e - s >= 600 { answers += 1 }
+            let duration: Double
+            if let s = speechStartMs, let e = endMs, e > s {
+                duration = Double(e - s) / 1000
             } else {
-                answers += 1
+                duration = Date().timeIntervalSince(speechStartedAt ?? Date())
             }
+            let analysis = VoiceAnalysis(latency: answerLatency, duration: duration,
+                                         level: levelCount > 0 ? levelSum / Float(levelCount) : 0)
+            lastAnalysis = analysis
+            if analysis.clear { answers += 1 }
+            kumLog.notice("answer clear=\(analysis.clear) dur=\(duration) level=\(analysis.level) latency=\(analysis.latency ?? -1)")
             speechStartMs = nil
             lastActivity = Date()
+            if !verified {
+                client?.send(RealtimeMessages.systemNote(analysis.note(clearCount: answers, required: requiredAnswers)))
+                // With the full settings the server waits for us; with the minimal ones it answers by itself.
+                if configLevel < 2 { requestResponse() }
+            }
         case .functionCall(let name, let callID, _):
             handleTool(name: name, callID: callID)
         case .responseCreated:
@@ -293,7 +380,7 @@ final class WakeSession: ObservableObject, Identifiable {
         }
         let elapsed = Date().timeIntervalSince(startedAt)
         let result = WakeGuard.evaluate(kind: kind, answers: answers, elapsed: elapsed)
-        kumLog.info("confirm_awake answers=\(self.answers) elapsed=\(Int(elapsed)) accepted=\(result.accepted)")
+        kumLog.notice("confirm_awake answers=\(self.answers) elapsed=\(Int(elapsed)) accepted=\(result.accepted)")
         client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: result.accepted, message: result.message))
         requestResponse()
         if result.accepted { markVerified() }
@@ -304,15 +391,17 @@ final class WakeSession: ObservableObject, Identifiable {
         verified = true
         verifiedAt = Date()
         status = .verified
+        audio.stopEffect()
+        audio.playEffect("kum_success.wav", volume: 0.8)
         onVerified?(kind)
     }
 
     private func handleServerError(message: String, code: String?, param: String?) {
         kumLog.error("realtime error code=\(code ?? "-", privacy: .public) param=\(param ?? "-", privacy: .public) \(message, privacy: .public)")
         let lower = message.lowercased()
-        if withTranscription && ((param ?? "").contains("transcription") || lower.contains("transcri")) {
-            withTranscription = false
-            sendSessionUpdate()
+        let aboutSettings = (param ?? "").hasPrefix("session") || lower.contains("session") || lower.contains("transcri")
+        if !configConfirmed && aboutSettings && configLevel < 2 {
+            restartWithFewerSettings()
             return
         }
         if code == "invalid_api_key" {
@@ -377,10 +466,10 @@ final class WakeSession: ObservableObject, Identifiable {
         }
 
         if !sessionReady {
-            // session.updated never came: start anyway with what the server has.
-            if client != nil, Date().timeIntervalSince(connectStartedAt) > 6 {
-                sessionReady = true
-                kickoff()
+            // No answer from the server: drop this connection and try again.
+            if let stuck = client, Date().timeIntervalSince(connectStartedAt) > 10 {
+                stuck.disconnect()
+                handleClose(reason: "no session.created in 10s", http: nil)
             }
             return
         }
@@ -395,6 +484,13 @@ final class WakeSession: ObservableObject, Identifiable {
         let wait: TimeInterval = micActive ? 6 : 3
         if !responseActive && !audio.isSpeaking && !userSpeaking && silent >= wait {
             nudgeCount += 1
+            // He is quiet: a sting and a buzz before the voice, and every third time the full alarm.
+            if nudgeCount % 3 == 0, let sound = alarmSound {
+                effectPlaying = audio.playEffect(sound.fileName) > 0
+            } else {
+                audio.playEffect("kum_nudge.wav")
+            }
+            AudioIO.vibrate()
             let note = Prompts.nudge(silentSeconds: Int(silent), attempt: nudgeCount, lowVolume: AudioIO.outputVolume < 0.35)
             client?.send(RealtimeMessages.systemNote(note))
             requestResponse()
@@ -404,7 +500,7 @@ final class WakeSession: ObservableObject, Identifiable {
     // MARK: Offline fallback
 
     private func goOffline(_ message: String) {
-        kumLog.info("offline: \(message, privacy: .public)")
+        kumLog.notice("offline: \(message, privacy: .public)")
         notice = message
         status = .offline
         client?.disconnect()
@@ -420,6 +516,10 @@ final class WakeSession: ObservableObject, Identifiable {
         offlineIndex += 1
         lastOfflineLine = Date()
         aiLine = line
+        if offlineIndex % 2 == 0 {
+            audio.playEffect("kum_nudge.wav")
+            AudioIO.vibrate()
+        }
         say(line)
     }
 
@@ -429,6 +529,20 @@ final class WakeSession: ObservableObject, Identifiable {
         u.volume = 1
         u.rate = AVSpeechUtteranceDefaultSpeechRate
         synth.speak(u)
+    }
+
+    /// Screenshot mode only: shows a state without audio or network.
+    func applyDemo(status: Status, aiLine: String, userLine: String, answers: Int,
+                   analysis: VoiceAnalysis?, verified: Bool, notice: String?, level: Float) {
+        self.status = status
+        self.aiLine = aiLine
+        self.userLine = userLine
+        self.answers = answers
+        self.lastAnalysis = analysis
+        self.verified = verified
+        self.notice = notice
+        self.level = level
+        self.shutDown = true
     }
 
     /// Offline only: solving three sums proves he is awake enough.

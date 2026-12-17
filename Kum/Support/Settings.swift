@@ -19,9 +19,9 @@ enum Intensity: String, Codable, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .gentle: return "חם ומעודד, בלי צעקות. מתאים לבוקר רגוע."
-        case .nudnik: return "חופר, מציק ועוקץ בהומור. לא נותן לך מנוח."
-        case .merciless: return "קשוח ודרמטי, לחץ מקסימלי. בלי קללות, אבל בלי הנחות."
+        case .gentle: return "רגוע ותומך, בלי צעקות. עדיין לא מוותר."
+        case .nudnik: return "לחוץ ועקשן. חוזר על ההוראות שוב ושוב עד שאתה עומד."
+        case .merciless: return "טון של מפקד, דחיפות מקסימלית. בלי קללות, אבל בלי הנחות."
         }
     }
 
@@ -29,25 +29,56 @@ enum Intensity: String, Codable, CaseIterable, Identifiable {
     var promptLine: String {
         switch self {
         case .gentle:
-            return "עדין וחם: מעודד, רגוע, עם חיוך. בלי צעקות, אבל עדיין לא מוותר."
+            return "רגוע ותומך: טון שקט ובטוח, בלי צעקות, אבל לא מוותר."
         case .nudnik:
-            return "נודניק אמיתי: חופר, מציק, עוקץ בהומור, לא נותן לו מנוח לרגע."
+            return "עקשן ולחוץ: חוזר על ההוראות שוב ושוב, דוחק בו כל הזמן, לא נותן לו לחזור לישון."
         case .merciless:
-            return "בלי רחמים: קשוח, דרמטי, אנרגיה מטורפת ולחץ מקסימלי. בלי קללות ובלי להעליב באמת."
+            return "מפקד: טון חד ודחוף, לחץ מקסימלי, משפטים קצרים כמו פקודות. בלי קללות ובלי העלבות."
         }
     }
 }
 
-/// The two voices the realtime model recommends.
+/// Voices of the realtime model. Male voices first; cedar is the default.
 enum VoiceOption: String, CaseIterable, Identifiable {
-    case marin, cedar
+    case cedar, ash, echo, verse, marin
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .cedar: return "סידר (גברי, ברירת מחדל)"
+        case .ash: return "אש (גברי, עמוק)"
+        case .echo: return "אקו (גברי, רך)"
+        case .verse: return "ורס (גברי, אנרגטי)"
         case .marin: return "מרין (נשי)"
-        case .cedar: return "סידר (גברי)"
         }
     }
+}
+
+/// The alarm sound played by the app when the wake-up starts, and again when he goes quiet.
+enum AlarmSound: String, CaseIterable, Identifiable {
+    case rise, classic, urgent
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .rise: return "זריחה"
+        case .classic: return "קלאסי"
+        case .urgent: return "דחוף"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .rise: return "פעמונים שעולים ומאיצים, ונגמרים בבהילות"
+        case .classic: return "צפצוף של שעון דיגיטלי, הולך ומתחזק"
+        case .urgent: return "צפירה בשני טונים, בלי רחמים"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .rise: return "sunrise.fill"
+        case .classic: return "alarm.fill"
+        case .urgent: return "light.beacon.max.fill"
+        }
+    }
+    var fileName: String { "kum_\(rawValue).wav" }
 }
 
 /// Which realtime model to use.
@@ -73,6 +104,13 @@ struct AppSettings: Codable, Equatable {
     var surpriseCheck: Bool = true
     var nightMode: Bool = true
     var onboarded: Bool = false
+    /// Optional so settings saved by an older version still load.
+    var alarmSoundRaw: String?
+
+    var sound: AlarmSound {
+        get { alarmSoundRaw.flatMap(AlarmSound.init(rawValue:)) ?? .rise }
+        set { alarmSoundRaw = newValue.rawValue }
+    }
 
     var displayName: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)

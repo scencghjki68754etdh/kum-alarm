@@ -63,23 +63,46 @@ enum RealtimeParser {
     }
 }
 
+extension RealtimeEvent {
+    /// Short name for the device log (never the audio or the words).
+    var logName: String {
+        switch self {
+        case .sessionCreated: return "session.created"
+        case .sessionUpdated: return "session.updated"
+        case .audioDelta: return "audio"
+        case .transcriptDelta: return "transcript.delta"
+        case .transcriptDone: return "transcript.done"
+        case .userTranscript: return "user.transcript"
+        case .speechStarted: return "speech.started"
+        case .speechStopped: return "speech.stopped"
+        case .functionCall(let name, _, _): return "function.\(name)"
+        case .responseCreated: return "response.created"
+        case .responseDone(let status): return "response.done(\(status ?? "-"))"
+        case .error(_, let code, let param): return "error(\(code ?? "-"), \(param ?? "-"))"
+        }
+    }
+}
+
 /// Client events, built as plain dictionaries.
 enum RealtimeMessages {
-    static func sessionUpdate(instructions: String, voice: String, withTranscription: Bool) -> [String: Any] {
+    /// Session settings. `level` steps down when the server refuses a setting:
+    /// 0 = everything, 1 = no transcription of his words, 2 = only the essentials.
+    static func sessionUpdate(instructions: String, voice: String, level: Int) -> [String: Any] {
         let format: [String: Any] = ["type": "audio/pcm", "rate": 24000]
-        let turnDetection: [String: Any] = [
+        let turnDetection: [String: Any] = level >= 2 ? ["type": "server_vad"] : [
             "type": "server_vad",
             "threshold": 0.6,
             "prefix_padding_ms": 300,
             "silence_duration_ms": 700,
-            "create_response": true,
+            // The app answers each turn itself, after it adds its voice analysis.
+            "create_response": false,
             "interrupt_response": true
         ]
         var input: [String: Any] = [
             "format": format,
             "turn_detection": turnDetection
         ]
-        if withTranscription {
+        if level == 0 {
             let transcription: [String: Any] = ["model": "gpt-transcribe", "language": "he"]
             input["transcription"] = transcription
         }
