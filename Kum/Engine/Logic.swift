@@ -1,0 +1,121 @@
+import Foundation
+
+/// What a conversation is for.
+enum SessionKind: String, Codable {
+    case wake      // the morning wake-up
+    case check     // the surprise check a few minutes after
+    case test      // a trial from the home screen; touches no alarms
+}
+
+/// Where the night is up to. Saved, so a killed app picks up where it was.
+enum WakePhase: String, Codable {
+    case armed      // waiting for the wake time
+    case verified   // he proved he is up; waiting for the surprise check
+    case done       // the check passed too
+}
+
+struct WakePlan: Codable, Equatable {
+    var wakeTime: Date
+    var planText: String
+    var leaveTime: Date?
+    var intensity: Intensity
+    var phase: WakePhase = .armed
+    var chainIDs: [UUID] = []
+    var checkIDs: [UUID] = []
+    var verifiedAt: Date?
+    var checkDueAt: Date?
+
+    private static let key = "kum.plan.v1"
+
+    static func load(from defaults: UserDefaults = .standard) -> WakePlan? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(WakePlan.self, from: data)
+    }
+
+    static func save(_ plan: WakePlan?, to defaults: UserDefaults = .standard) {
+        if let plan, let data = try? JSONEncoder().encode(plan) {
+            defaults.set(data, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+}
+
+/// Pure timing rules (unit tested).
+enum ChainPlanner {
+    /// The alarm and its repeats: start, start+every, … up to start+duration.
+    static func times(start: Date, everyMinutes: Int, forMinutes: Int) -> [Date] {
+        let every = max(1, everyMinutes)
+        let span = max(0, forMinutes)
+        var result: [Date] = []
+        var offset = 0
+        while offset <= span {
+            result.append(start.addingTimeInterval(TimeInterval(offset * 60)))
+            offset += every
+        }
+        return result
+    }
+
+    /// The next time the clock shows hour:minute (today if still ahead, otherwise tomorrow).
+    static func nextOccurrence(hour: Int, minute: Int, after now: Date, calendar: Calendar = .current) -> Date {
+        var parts = calendar.dateComponents([.year, .month, .day], from: now)
+        parts.hour = hour
+        parts.minute = minute
+        parts.second = 0
+        let today = calendar.date(from: parts) ?? now
+        if today > now.addingTimeInterval(30) { return today }
+        return calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
+    }
+
+    /// Surprise check delay: between 8 and 12 minutes. `unit` is a random number in 0...1.
+    static func checkDelay(unit: Double) -> TimeInterval {
+        let u = min(1, max(0, unit))
+        return (8 + 4 * u) * 60
+    }
+
+    /// A wake that was missed by more than this is stale and is dropped.
+    static let staleAfter: TimeInterval = 6 * 3600
+}
+
+/// The app's own floor under the model's judgement: the model cannot release him too early.
+enum WakeGuard {
+    struct Requirement: Equatable {
+        let answers: Int
+        let seconds: TimeInterval
+    }
+
+    static func requirement(for kind: SessionKind) -> Requirement {
+        switch kind {
+        case .wake: return Requirement(answers: 3, seconds: 60)
+        case .check: return Requirement(answers: 2, seconds: 20)
+        case .test: return Requirement(answers: 1, seconds: 10)
+        }
+    }
+
+    static func evaluate(kind: SessionKind, answers: Int, elapsed: TimeInterval) -> (accepted: Bool, message: String) {
+        let need = requirement(for: kind)
+        if answers < need.answers {
+            return (false, "מוקדם מדי: היו רק \(answers) תשובות ברורות, וצריך לפחות \(need.answers). אל תשחרר אותו. המשך לבדוק, שאל עוד שאלה.")
+        }
+        if elapsed < need.seconds {
+            return (false, "מוקדם מדי: עברו רק \(Int(elapsed)) שניות. המשך לדבר איתו ולבדוק שהוא באמת ער.")
+        }
+        return (true, "אושר. תגיד לו בוקר טוב בקצרה.")
+    }
+}
+
+/// Offline fallback check: simple sums typed on screen.
+struct MathChallenge: Equatable {
+    let a: Int
+    let b: Int
+    var answer: Int { a + b }
+    var question: String { "\(a) + \(b) = ?" }
+
+    static func random<G: RandomNumberGenerator>(using rng: inout G) -> MathChallenge {
+        MathChallenge(a: Int.random(in: 12...49, using: &rng), b: Int.random(in: 12...49, using: &rng))
+    }
+
+    func check(_ text: String) -> Bool {
+        Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) == answer
+    }
+}

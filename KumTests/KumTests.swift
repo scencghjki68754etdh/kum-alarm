@@ -1,0 +1,241 @@
+import XCTest
+@testable import Kum
+
+final class ChainPlannerTests: XCTestCase {
+    func testChainCoversTheWindowAtTheInterval() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let times = ChainPlanner.times(start: start, everyMinutes: 3, forMinutes: 30)
+        XCTAssertEqual(times.count, 11)
+        XCTAssertEqual(times.first, start)
+        XCTAssertEqual(times.last, start.addingTimeInterval(30 * 60))
+        for (a, b) in zip(times, times.dropFirst()) {
+            XCTAssertEqual(b.timeIntervalSince(a), 180, accuracy: 0.001)
+        }
+    }
+
+    func testChainNeverEmptyAndGuardsBadInput() {
+        let start = Date()
+        XCTAssertEqual(ChainPlanner.times(start: start, everyMinutes: 0, forMinutes: 0), [start])
+        XCTAssertEqual(ChainPlanner.times(start: start, everyMinutes: 5, forMinutes: -10), [start])
+    }
+
+    func testNextOccurrenceTodayOrTomorrow() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Jerusalem")!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 22, minute: 30))!
+        let morning = ChainPlanner.nextOccurrence(hour: 8, minute: 0, after: now, calendar: cal)
+        XCTAssertEqual(cal.component(.day, from: morning), 18)
+        XCTAssertEqual(cal.component(.hour, from: morning), 8)
+        let later = ChainPlanner.nextOccurrence(hour: 23, minute: 15, after: now, calendar: cal)
+        XCTAssertEqual(cal.component(.day, from: later), 17)
+    }
+
+    func testCheckDelayStaysBetweenEightAndTwelveMinutes() {
+        XCTAssertEqual(ChainPlanner.checkDelay(unit: 0), 480, accuracy: 0.001)
+        XCTAssertEqual(ChainPlanner.checkDelay(unit: 1), 720, accuracy: 0.001)
+        XCTAssertEqual(ChainPlanner.checkDelay(unit: 7), 720, accuracy: 0.001)
+        XCTAssertEqual(ChainPlanner.checkDelay(unit: -3), 480, accuracy: 0.001)
+    }
+}
+
+final class WakeGuardTests: XCTestCase {
+    func testWakeNeedsThreeAnswersAndAMinute() {
+        XCTAssertFalse(WakeGuard.evaluate(kind: .wake, answers: 2, elapsed: 300).accepted)
+        XCTAssertFalse(WakeGuard.evaluate(kind: .wake, answers: 5, elapsed: 30).accepted)
+        XCTAssertTrue(WakeGuard.evaluate(kind: .wake, answers: 3, elapsed: 60).accepted)
+    }
+
+    func testCheckAndTestAreLighter() {
+        XCTAssertTrue(WakeGuard.evaluate(kind: .check, answers: 2, elapsed: 20).accepted)
+        XCTAssertFalse(WakeGuard.evaluate(kind: .check, answers: 1, elapsed: 60).accepted)
+        XCTAssertTrue(WakeGuard.evaluate(kind: .test, answers: 1, elapsed: 10).accepted)
+    }
+
+    func testRefusalTellsTheModelToKeepGoing() {
+        let r = WakeGuard.evaluate(kind: .wake, answers: 1, elapsed: 120)
+        XCTAssertTrue(r.message.contains("מוקדם מדי"))
+    }
+}
+
+final class PromptsTests: XCTestCase {
+    private func context(_ kind: SessionKind, plan: String = "פגישה ב-9:30", leave: Date? = nil) -> Prompts.Context {
+        let now = Date()
+        return Prompts.Context(kind: kind, name: "ישראל", planText: plan,
+                               wakeTime: now.addingTimeInterval(-5 * 60), leaveTime: leave,
+                               intensity: .merciless, now: now)
+    }
+
+    func testWakeInstructionsCarryNamePlanAndRules() {
+        let text = Prompts.instructions(context(.wake))
+        XCTAssertTrue(text.contains("ישראל"))
+        XCTAssertTrue(text.contains("פגישה ב-9:30"))
+        XCTAssertTrue(text.contains("confirm_awake"))
+        XCTAssertTrue(text.contains("מאחר"))
+        XCTAssertTrue(text.contains(Intensity.merciless.promptLine))
+    }
+
+    func testEmptyPlanAsksHim() {
+        let text = Prompts.instructions(context(.wake, plan: "  "))
+        XCTAssertTrue(text.contains("לא סיפר"))
+    }
+
+    func testLeaveTimeCountdown() {
+        let text = Prompts.instructions(context(.wake, leave: Date().addingTimeInterval(40 * 60)))
+        XCTAssertTrue(text.contains("חייב לצאת"))
+    }
+
+    func testCheckAndTestHaveTheirOwnTask() {
+        XCTAssertTrue(Prompts.instructions(context(.check)).contains("בדיקת פתע"))
+        XCTAssertTrue(Prompts.instructions(context(.test)).contains("שיחת ניסיון"))
+    }
+
+    func testNudgeMentionsLowVolumeOnlyWhenLow() {
+        XCTAssertTrue(Prompts.nudge(silentSeconds: 7, attempt: 2, lowVolume: true).contains("הנמיך"))
+        XCTAssertFalse(Prompts.nudge(silentSeconds: 7, attempt: 2, lowVolume: false).contains("הנמיך"))
+    }
+
+    func testOfflineLinesUseTheNameAndPlan() {
+        let lines = Prompts.offlineLines(name: "ישראל", planText: "בנק", now: Date())
+        XCTAssertTrue(lines.allSatisfy { $0.contains("ישראל") })
+        XCTAssertTrue(lines.contains { $0.contains("בנק") })
+    }
+}
+
+final class RealtimeTests: XCTestCase {
+    func testParsesAudioDeltaCurrentAndBetaNames() {
+        let b64 = Data([1, 0, 2, 0]).base64EncodedString()
+        for type in ["response.output_audio.delta", "response.audio.delta"] {
+            let event = RealtimeParser.parse("{\"type\":\"\(type)\",\"item_id\":\"it1\",\"delta\":\"\(b64)\"}")
+            XCTAssertEqual(event, .audioDelta(itemID: "it1", data: Data([1, 0, 2, 0])))
+        }
+    }
+
+    func testParsesFunctionCall() {
+        let event = RealtimeParser.parse("{\"type\":\"response.function_call_arguments.done\",\"name\":\"confirm_awake\",\"call_id\":\"c9\",\"arguments\":\"{}\"}")
+        XCTAssertEqual(event, .functionCall(name: "confirm_awake", callID: "c9", arguments: "{}"))
+    }
+
+    func testParsesErrorAndSpeech() {
+        XCTAssertEqual(RealtimeParser.parse("{\"type\":\"error\",\"error\":{\"message\":\"bad\",\"code\":\"invalid_api_key\"}}"),
+                       .error(message: "bad", code: "invalid_api_key", param: nil))
+        XCTAssertEqual(RealtimeParser.parse("{\"type\":\"input_audio_buffer.speech_stopped\",\"audio_end_ms\":1500}"),
+                       .speechStopped(audioEndMs: 1500))
+        XCTAssertEqual(RealtimeParser.parse("{\"type\":\"response.done\",\"response\":{\"status\":\"completed\"}}"),
+                       .responseDone(status: "completed"))
+        XCTAssertNil(RealtimeParser.parse("{\"type\":\"rate_limits.updated\"}"))
+        XCTAssertNil(RealtimeParser.parse("not json"))
+    }
+
+    func testSessionUpdateShape() throws {
+        let msg = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", withTranscription: true)
+        XCTAssertEqual(msg["type"] as? String, "session.update")
+        let session = try XCTUnwrap(msg["session"] as? [String: Any])
+        XCTAssertEqual(session["type"] as? String, "realtime")
+        let audio = try XCTUnwrap(session["audio"] as? [String: Any])
+        let output = try XCTUnwrap(audio["output"] as? [String: Any])
+        XCTAssertEqual(output["voice"] as? String, "cedar")
+        let input = try XCTUnwrap(audio["input"] as? [String: Any])
+        XCTAssertNotNil(input["transcription"])
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(msg))
+
+        let bare = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", withTranscription: false)
+        let bareInput = ((bare["session"] as? [String: Any])?["audio"] as? [String: Any])?["input"] as? [String: Any]
+        XCTAssertNil(bareInput?["transcription"])
+    }
+
+    func testFunctionOutputIsJSONString() throws {
+        let msg = RealtimeMessages.functionOutput(callID: "c1", accepted: false, message: "עוד לא")
+        let item = try XCTUnwrap(msg["item"] as? [String: Any])
+        let output = try XCTUnwrap(item["output"] as? String)
+        let parsed = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+        XCTAssertEqual(parsed?["accepted"] as? Bool, false)
+    }
+}
+
+final class PCMTests: XCTestCase {
+    func testInt16ToFloat() {
+        var d = Data()
+        for v: Int16 in [0, 16384, -32768, 32767] {
+            var le = v.littleEndian
+            d.append(Data(bytes: &le, count: 2))
+        }
+        let f = PCM.int16LEToFloat(d)
+        XCTAssertEqual(f.count, 4)
+        XCTAssertEqual(f[0], 0, accuracy: 1e-6)
+        XCTAssertEqual(f[1], 0.5, accuracy: 1e-4)
+        XCTAssertEqual(f[2], -1, accuracy: 1e-6)
+        XCTAssertEqual(f[3], 1, accuracy: 1e-4)
+    }
+
+    func testRMSAndLevel() {
+        XCTAssertEqual(PCM.rms([0.5, -0.5, 0.5, -0.5]), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(PCM.rms([Float]()), 0)
+        XCTAssertEqual(PCM.level(fromRMS: 1), 1)
+        XCTAssertEqual(PCM.level(fromRMS: 0.1), 0.4, accuracy: 1e-6)
+    }
+
+    func testSilentWAVHeader() {
+        let wav = PCM.silentWAV(seconds: 2, sampleRate: 8000)
+        XCTAssertEqual(wav.count, 44 + 2 * 8000 * 2)
+        XCTAssertEqual(String(data: wav.prefix(4), encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wav.subdata(in: 8..<12), encoding: .ascii), "WAVE")
+    }
+}
+
+final class SupportTests: XCTestCase {
+    func testKeyMaskNeverShowsTheMiddle() {
+        XCTAssertEqual(KeyMask.mask("sk-proj-abcdefghijklmnop4f2a"), "sk-…4f2a")
+        XCTAssertEqual(KeyMask.mask("short"), "••••")
+        XCTAssertEqual(KeyMask.mask(""), "")
+    }
+
+    func testProvisioningExpiry() {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict><key>ExpirationDate</key><date>2026-12-24T10:00:00Z</date></dict></plist>
+        """
+        var data = Data([0x30, 0x82, 0x01, 0x00, 0xFF])
+        data.append(xml.data(using: .utf8)!)
+        data.append(Data([0x00, 0xA0, 0x82]))
+        let date = Provisioning.expirationDate(fromProfile: data)
+        XCTAssertEqual(date, ISO8601DateFormatter().date(from: "2026-12-24T10:00:00Z"))
+        XCTAssertNil(Provisioning.expirationDate(fromProfile: Data([1, 2, 3])))
+    }
+
+    func testHebrewDurations() {
+        XCTAssertEqual(HebrewTime.until(0), "עכשיו")
+        XCTAssertEqual(HebrewTime.until(60), "בעוד דקה")
+        XCTAssertEqual(HebrewTime.until(2 * 3600), "בעוד שעתיים")
+        XCTAssertEqual(HebrewTime.until(9 * 3600 + 12 * 60), "בעוד 9 שעות ו-12 דקות")
+        XCTAssertEqual(HebrewTime.until(3600 + 60), "בעוד שעה ודקה")
+    }
+
+    func testMathChallenge() {
+        var rng = SystemRandomNumberGenerator()
+        let m = MathChallenge.random(using: &rng)
+        XCTAssertTrue(m.check(" \(m.answer) "))
+        XCTAssertFalse(m.check("\(m.answer + 1)"))
+        XCTAssertFalse(m.check("abc"))
+    }
+
+    func testSettingsRoundTrip() {
+        let defaults = UserDefaults(suiteName: "kum.tests.\(UUID().uuidString)")!
+        var s = AppSettings()
+        s.name = "ישראל"
+        s.repeatMinutes = 2
+        s.save(to: defaults)
+        XCTAssertEqual(AppSettings.load(from: defaults), s)
+        XCTAssertEqual(AppSettings().displayName, "חבר")
+    }
+
+    func testPlanRoundTrip() {
+        let defaults = UserDefaults(suiteName: "kum.tests.\(UUID().uuidString)")!
+        var p = WakePlan(wakeTime: Date(timeIntervalSince1970: 1_800_000_000), planText: "בנק", leaveTime: nil, intensity: .gentle)
+        p.chainIDs = [UUID(), UUID()]
+        WakePlan.save(p, to: defaults)
+        XCTAssertEqual(WakePlan.load(from: defaults), p)
+        WakePlan.save(nil, to: defaults)
+        XCTAssertNil(WakePlan.load(from: defaults))
+    }
+}
