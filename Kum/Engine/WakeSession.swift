@@ -166,6 +166,19 @@ final class WakeSession: ObservableObject, Identifiable {
         startAudio(activate: false)
     }
 
+    /// The on-screen reaction test finished.
+    func recordReaction(_ ms: [Int]) {
+        guard !verified, !shutDown || QAMode.active else { return }
+        let passed = ReactionRule.passed(ms)
+        progress.reactionMs = ReactionRule.median(ms)
+        if passed { progress.reactionOK = true }
+        kumLog.notice("reaction median=\(self.progress.reactionMs ?? -1) passed=\(passed)")
+        let text = "[מערכת: בדיקת תגובה על המסך: חציון \(progress.reactionMs ?? 0) מילישניות, " +
+            (passed ? "עבר. שלב החשיבה הושלם." : "נכשל, הוא עדיין איטי. תגיד לו ותמשיך.") + "]"
+        client?.send(RealtimeMessages.systemNote(text))
+        requestResponseWhenFree()
+    }
+
     /// Typing sums is the way out when the voice cannot hear him (offline, or no mic permission).
     var mathAvailable: Bool { isOffline || !AudioIO.micPermissionGranted }
 
@@ -542,6 +555,14 @@ final class WakeSession: ObservableObject, Identifiable {
         status = .verified
         audio.stopEffect()
         audio.playEffect("kum_success.wav", volume: 0.8)
+        // Upbeat melodic music after waking (linked with less grogginess), under the voice.
+        if kind != .test {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, !self.shutDown else { return }
+                self.audio.playEffect("kum_morning.wav", volume: 0.45)
+            }
+        }
         onVerified?(kind)
     }
 
@@ -615,9 +636,9 @@ final class WakeSession: ObservableObject, Identifiable {
         progress.moved = snap.movedSinceStart
 
         if verified {
-            let quiet = !responseActive && !audio.isSpeaking && !synth.isSpeaking
+            let quiet = !responseActive && !audio.isSpeaking && !synth.isSpeaking && !audio.effectPlaying
             let since = Date().timeIntervalSince(verifiedAt ?? Date())
-            if (quiet && since > 3) || since > 25 { shutdown() }
+            if (quiet && since > 3) || since > 40 { shutdown() }
             return
         }
 

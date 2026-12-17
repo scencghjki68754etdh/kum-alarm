@@ -61,6 +61,17 @@ struct SettingsView: View {
 
                 PermissionsSection()
 
+                Section {
+                    Text("אם אתה ישן דרך שעונים חזקים באופן קבוע, גם כשאתה ישן מספיק, כדאי לבדוק את זה אצל רופא שינה. זה יכול להיות דום נשימה בשינה, שעון ביולוגי מאוחר או עייפות יתר, ויש להם טיפול.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textMuted)
+                    Text("ב-15 עד 30 הדקות הראשונות אחרי ההשכמה הריכוז עוד נמוך. לא כדאי לנהוג מיד אחרי שקמת.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textMuted)
+                } header: {
+                    Text("על השינה")
+                }
+
                 Section("האפליקציה") {
                     LabeledContent("גרסה", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-")
                     if let expiry = model.expiry {

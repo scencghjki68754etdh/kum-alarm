@@ -7,6 +7,8 @@ struct WakeView: View {
     @ObservedObject var session: WakeSession
     @FocusState private var mathFocused: Bool
     @State private var closeIn = 0
+    @State private var showReaction = false
+    @State private var savedBrightness: CGFloat?
 
     init(session: WakeSession) {
         self.session = session
@@ -52,8 +54,24 @@ struct WakeView: View {
         }
         .persistentSystemOverlays(.hidden)
         .interactiveDismissDisabled()
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            // Bright light helps against morning grogginess: full screen brightness while waking.
+            if session.kind != .test && !model.isQA {
+                savedBrightness = UIScreen.main.brightness
+                UIScreen.main.brightness = 1.0
+            }
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            if let savedBrightness { UIScreen.main.brightness = savedBrightness }
+        }
+        .sheet(isPresented: $showReaction) {
+            ReactionTestSheet { results in
+                session.recordReaction(results)
+            }
+            .presentationDetents([.medium])
+        }
         .sensoryFeedback(.success, trigger: session.verified)
         .sensoryFeedback(.impact(weight: .medium), trigger: session.answers)
         .task {
@@ -169,6 +187,15 @@ struct WakeView: View {
                 offlinePanel
             } else {
                 StagesPanel(progress: session.progress, analysis: session.lastAnalysis)
+                if !session.progress.thinkingPassed {
+                    Button {
+                        showReaction = true
+                    } label: {
+                        Label("בדיקת תגובה מהירה (10 שניות)", systemImage: "bolt.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
                 micHint
             }
 
@@ -280,7 +307,7 @@ struct WakeView: View {
         .task {
             // The screen closes by itself: no nagging after he passed.
             guard !model.isQA else { return }
-            closeIn = 15
+            closeIn = 25
             while closeIn > 0 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if Task.isCancelled { return }
@@ -311,8 +338,10 @@ struct StagesPanel: View {
     var body: some View {
         VStack(spacing: 7) {
             row(ok: progress.voiceOK, icon: "waveform", title: "קול ברור", value: voiceText)
-            row(ok: progress.thinkingOK, icon: "brain.head.profile", title: "חשיבה",
-                value: progress.thinkingOK ? "ענית נכון" : "ממתין לתשובה")
+            row(ok: progress.thinkingPassed, icon: "brain.head.profile", title: "חשיבה",
+                value: progress.thinkingOK ? "ענית נכון"
+                    : progress.reactionOK ? "תגובה \(progress.reactionMs ?? 0) מ״ש"
+                    : progress.reactionMs.map { "תגובה איטית: \($0) מ״ש" } ?? "ממתין לתשובה")
             row(ok: progress.standingOK, icon: "figure.stand", title: "מחוץ למיטה",
                 value: progress.standingOK ? "אישרת שאתה עומד" : "עוד לא")
             row(ok: progress.movingOK, icon: "figure.walk", title: "תנועה", value: movementText)
@@ -400,6 +429,131 @@ struct ReportGrid: View {
         .padding(.vertical, 10)
         .background(Theme.surface.opacity(0.7), in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous).strokeBorder(Theme.border))
+    }
+}
+
+// MARK: - Reaction test
+
+/// Tap when the circle lights up, three times. The standard objective check of alertness
+/// (a short, morning-lenient psychomotor vigilance test): people judge their own alertness badly.
+struct ReactionTestSheet: View {
+    let onDone: ([Int]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private enum Phase: Equatable { case ready, waiting, go, early, finished }
+    @State private var phase: Phase = .ready
+    @State private var results: [Int] = []
+    @State private var goAt = Date()
+    @State private var trial = 0
+
+    var body: some View {
+        VStack(spacing: Theme.Space.l) {
+            Text(title)
+                .font(.system(.title2, design: .rounded).weight(.bold))
+                .foregroundStyle(Theme.text)
+                .multilineTextAlignment(.center)
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textMuted)
+                .multilineTextAlignment(.center)
+            Button(action: tap) {
+                Circle()
+                    .fill(circleColor)
+                    .frame(width: 170, height: 170)
+                    .overlay(Text(circleText).font(.title3.weight(.bold)).foregroundStyle(Theme.onAccent))
+                    .shadow(color: circleColor.opacity(0.6), radius: phase == .go ? 30 : 0)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(circleText)
+            HStack(spacing: Theme.Space.s) {
+                ForEach(results.indices, id: \.self) { i in
+                    Text("\(results[i]) מ״ש")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(results[i] <= 600 ? Theme.success : Theme.warning)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Theme.surfaceRaised, in: Capsule())
+                }
+            }
+        }
+        .padding(Theme.Space.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.bg)
+    }
+
+    private var title: String {
+        switch phase {
+        case .finished: return ReactionRule.passed(results) ? "חד כמו תער ✓" : "עדיין איטי"
+        default: return "בדיקת תגובה \(min(trial + 1, 3)) מתוך 3"
+        }
+    }
+
+    private var subtitle: String {
+        switch phase {
+        case .ready: return "כשהעיגול נדלק בכתום, לגעת בו מהר ככל האפשר."
+        case .waiting: return "חכה…"
+        case .go: return "עכשיו!"
+        case .early: return "מוקדם מדי. מתחילים את הניסיון מחדש."
+        case .finished:
+            return "חציון: \(ReactionRule.median(results) ?? 0) מילישניות. " +
+                (ReactionRule.passed(results) ? "שלב החשיבה הושלם." : "אפשר לנסות שוב.")
+        }
+    }
+
+    private var circleColor: Color {
+        switch phase {
+        case .go: return Theme.accent
+        case .early: return Theme.danger
+        case .finished: return ReactionRule.passed(results) ? Theme.success : Theme.surfaceRaised
+        default: return Theme.surfaceRaised
+        }
+    }
+
+    private var circleText: String {
+        switch phase {
+        case .ready: return "התחל"
+        case .waiting: return ""
+        case .go: return "גע!"
+        case .early: return "שוב"
+        case .finished: return ReactionRule.passed(results) ? "סגור" : "שוב"
+        }
+    }
+
+    private func tap() {
+        switch phase {
+        case .ready, .early:
+            arm()
+        case .waiting:
+            phase = .early
+        case .go:
+            results.append(Int(Date().timeIntervalSince(goAt) * 1000))
+            trial += 1
+            if results.count >= 3 {
+                phase = .finished
+                onDone(results)
+            } else {
+                arm()
+            }
+        case .finished:
+            if ReactionRule.passed(results) {
+                dismiss()
+            } else {
+                results = []
+                trial = 0
+                arm()
+            }
+        }
+    }
+
+    private func arm() {
+        phase = .waiting
+        let current = trial
+        let delay = Double.random(in: 1.2...3.2)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard phase == .waiting, trial == current else { return }
+            goAt = Date()
+            phase = .go
+        }
     }
 }
 

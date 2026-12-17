@@ -21,6 +21,14 @@ then checks again a few minutes later that you did not go back to bed.
 - **Signing expiry:** a sideloaded build with a free Apple ID expires after 7 days. The app reads the
   expiry from its embedded profile, warns on the home screen, when arming past it, and by a notification.
 
+## Evidence behind the wake-up
+- Default alarm and call ringtone: a low, harmonically rich 520 Hz square-wave tone in the temporal-3
+  pattern, which woke more deep sleepers than high-pitched tones in the smoke-alarm research.
+- A human voice that uses his name; objective checks (reaction time, voice measurements) instead of
+  asking him; the surprise check 12-18 minutes later (sleep inertia usually lasts 15-30 minutes).
+- After waking: full screen brightness, a nudge to drink coffee or water and turn the lights on, and
+  upbeat melodic music (Kum/Sounds/kum_morning.wav, generated with ElevenLabs Music).
+
 ## Secrets
 The OpenAI API key is entered on the phone (paste, or scan a QR code shown on the computer) and kept
 in the iOS keychain. It is never in this repository or in the build.

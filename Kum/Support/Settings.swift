@@ -55,10 +55,11 @@ enum VoiceOption: String, CaseIterable, Identifiable {
 
 /// The alarm sound played by the app when the wake-up starts, and again when he goes quiet.
 enum AlarmSound: String, CaseIterable, Identifiable {
-    case rise, classic, urgent
+    case deep, rise, classic, urgent
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .deep: return "עמוק"
         case .rise: return "זריחה"
         case .classic: return "קלאסי"
         case .urgent: return "דחוף"
@@ -66,6 +67,7 @@ enum AlarmSound: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
+        case .deep: return "צליל נמוך ועשיר, שבמחקרים העיר הכי טוב אנשים בשינה עמוקה. מומלץ
         case .rise: return "פעמונים שעולים ומאיצים, ונגמרים בבהילות"
         case .classic: return "צפצוף של שעון דיגיטלי, הולך ומתחזק"
         case .urgent: return "צפירה בשני טונים, בלי רחמים"
@@ -73,6 +75,7 @@ enum AlarmSound: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
+        case .deep: return "waveform.path"
         case .rise: return "sunrise.fill"
         case .classic: return "alarm.fill"
         case .urgent: return "light.beacon.max.fill"
@@ -108,7 +111,7 @@ struct AppSettings: Codable, Equatable {
     var alarmSoundRaw: String?
 
     var sound: AlarmSound {
-        get { alarmSoundRaw.flatMap(AlarmSound.init(rawValue:)) ?? .rise }
+        get { alarmSoundRaw.flatMap(AlarmSound.init(rawValue:)) ?? .deep }
         set { alarmSoundRaw = newValue.rawValue }
     }
 
@@ -128,6 +131,8 @@ struct AppSettings: Codable, Equatable {
         let migrated = "kum.settings.model.v12"
         if !defaults.bool(forKey: migrated) {
             value.model = ModelOption.full.rawValue
+            // ... and to the low tone that wakes deep sleepers best.
+            value.sound = .deep
             defaults.set(true, forKey: migrated)
             value.save(to: defaults)
         }

@@ -30,11 +30,11 @@ final class ChainPlannerTests: XCTestCase {
         XCTAssertEqual(cal.component(.day, from: later), 17)
     }
 
-    func testCheckDelayStaysBetweenEightAndTwelveMinutes() {
-        XCTAssertEqual(ChainPlanner.checkDelay(unit: 0), 480, accuracy: 0.001)
-        XCTAssertEqual(ChainPlanner.checkDelay(unit: 1), 720, accuracy: 0.001)
-        XCTAssertEqual(ChainPlanner.checkDelay(unit: 7), 720, accuracy: 0.001)
-        XCTAssertEqual(ChainPlanner.checkDelay(unit: -3), 480, accuracy: 0.001)
+    func testCheckDelayStaysBetweenTwelveAndEighteenMinutes() {
+        XCTAssertEqual(ChainPlanner.checkDelay(unit: 0), 720, accuracy: 0.001)
+        XCTAssertEqual(ChainPlanner.checkDelay(unit: 1), 1080, accuracy: 0.001)
+        XCTAssertEqual(ChainPlanner.checkDelay(unit: 7), 1080, accuracy: 0.001)
+        XCTAssertEqual(ChainPlanner.checkDelay(unit: -3), 720, accuracy: 0.001)
     }
 }
 
@@ -240,6 +240,20 @@ final class ProgressTests: XCTestCase {
                                   nudges: 0, steps: 0, averageLatency: nil).durationText, "52 שניות")
         XCTAssertEqual(WakeReport(startedAt: start, passedAt: start.addingTimeInterval(252), answers: 3, clearAnswers: 3,
                                   nudges: 0, steps: 0, averageLatency: nil).durationText, "4 דקות ו-12 שניות")
+    }
+}
+
+final class ReactionTests: XCTestCase {
+    func testReactionRule() {
+        XCTAssertTrue(ReactionRule.passed([420, 510, 380]))
+        XCTAssertFalse(ReactionRule.passed([420, 510]))            // too few
+        XCTAssertFalse(ReactionRule.passed([700, 650, 720]))       // slow
+        XCTAssertFalse(ReactionRule.passed([400, 450, 1300]))      // one lapse
+        XCTAssertEqual(ReactionRule.median([300, 500, 400]), 400)
+        var p = WakeProgress()
+        p.reactionOK = true
+        XCTAssertTrue(p.thinkingPassed)
+        XCTAssertEqual(p.passedCount, 1)
     }
 }
 

@@ -248,6 +248,21 @@ final class AppModel: ObservableObject {
         UNUserNotificationCenter.current().add(request)
     }
 
+    /// Short sleep is a heavy sleeper's main enemy: a reminder 8 h 15 min before the wake time.
+    private func scheduleBedtimeReminder(wake: Date) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ["kum.bedtime"])
+        let fire = wake.addingTimeInterval(-(8 * 3600 + 15 * 60))
+        guard fire > Date().addingTimeInterval(60) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "הגיע הזמן לישון, \(settings.displayName)"
+        content.body = "כדי לקום ב-\(HebrewTime.clock(wake)) רענן, צריך להירדם עכשיו. השאר את קום פתוח ברקע והטלפון בטעינה."
+        content.sound = .default
+        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
+        center.add(UNNotificationRequest(identifier: "kum.bedtime", content: content,
+                                         trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+    }
+
     // MARK: Key
 
     func saveKey(_ key: String) {
@@ -329,6 +344,7 @@ final class AppModel: ObservableObject {
             setPlan(p)
             if settings.nightMode { startNight() }
             scheduleWakeTimer()
+            scheduleBedtimeReminder(wake: wakeTime)
             show("ההשכמה נקבעה ל-\(HebrewTime.clock(wakeTime)). לילה טוב, \(settings.displayName)!", .success)
             return true
         } catch {
@@ -412,9 +428,9 @@ final class AppModel: ObservableObject {
             setPlan(p)
         }
         if WakeCall.shared.isActive {
-            // Let the good-morning line play, then hang up.
+            // Let the good-morning line and some of the music play, then hang up.
             Task {
-                try? await Task.sleep(nanoseconds: 9_000_000_000)
+                try? await Task.sleep(nanoseconds: 16_000_000_000)
                 WakeCall.shared.end()
             }
         }

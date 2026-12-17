@@ -34,7 +34,7 @@ final class WakeCall: NSObject, CXProviderDelegate {
         config.maximumCallsPerCallGroup = 1
         config.supportedHandleTypes = [.generic]
         config.includesCallsInRecents = false
-        config.ringtoneSound = "kum_urgent.wav"
+        config.ringtoneSound = "kum_deep.wav"
         if let icon = UIImage(systemName: "sun.max.fill")?.pngData() {
             config.iconTemplateImageData = icon
         }

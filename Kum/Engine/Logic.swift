@@ -69,10 +69,11 @@ enum ChainPlanner {
         return calendar.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86_400)
     }
 
-    /// Surprise check delay: between 8 and 12 minutes. `unit` is a random number in 0...1.
+    /// Surprise check delay: between 12 and 18 minutes (morning grogginess usually lasts
+    /// 15 to 30 minutes). `unit` is a random number in 0...1.
     static func checkDelay(unit: Double) -> TimeInterval {
         let u = min(1, max(0, unit))
-        return (8 + 4 * u) * 60
+        return (12 + 6 * u) * 60
     }
 
     /// A wake that was missed by more than this is stale and is dropped.
@@ -166,11 +167,31 @@ struct WakeProgress: Equatable {
     var stillFor: Double = 0
     var moved = false
     var lastLatency: Double?
+    /// The on-screen reaction test (tap when the circle lights up).
+    var reactionOK = false
+    var reactionMs: Int?
 
     var voiceOK: Bool { clearAnswers >= required }
+    /// Thinking: a correct answer to the voice's question, or a passed reaction test.
+    var thinkingPassed: Bool { thinkingOK || reactionOK }
     /// Walking, or the phone moved in the last 20 seconds.
     var movingOK: Bool { steps >= 8 || (moved && stillFor < 20) }
-    var passedCount: Int { [voiceOK, thinkingOK, standingOK, movingOK].filter { $0 }.count }
+    var passedCount: Int { [voiceOK, thinkingPassed, standingOK, movingOK].filter { $0 }.count }
+}
+
+/// Reaction test rules (unit tested). Morning-lenient version of the psychomotor vigilance test.
+enum ReactionRule {
+    static func median(_ ms: [Int]) -> Int? {
+        guard !ms.isEmpty else { return nil }
+        let s = ms.sorted()
+        return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+    }
+
+    /// Passed: three taps, median under 600 ms, none slower than 1 s (a lapse).
+    static func passed(_ ms: [Int]) -> Bool {
+        guard ms.count >= 3, let m = median(ms) else { return false }
+        return m <= 600 && (ms.max() ?? 0) <= 1000
+    }
 }
 
 /// What the morning looked like, kept for the home screen.

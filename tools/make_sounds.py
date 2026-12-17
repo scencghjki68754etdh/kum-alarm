@@ -4,7 +4,10 @@ Writes 16-bit 44.1 kHz mono WAV files to Kum/Sounds/:
   kum_rise.wav     - "sunrise": bells climbing and speeding up, ending urgent (10 s)
   kum_classic.wav  - classic digital alarm, four-beep bursts getting louder (8 s)
   kum_urgent.wav   - two-tone pulse siren, rising (8 s)
-  kum_nudge.wav    - short "ding-DING" sting played when he goes quiet (0.8 s)
+  kum_deep.wav     - low, harmonically rich 520 Hz square-wave tone in the temporal-3
+                     pattern; the tone that woke the most deep sleepers in the fire-alarm
+                     studies (Bruck & Thomas; NFPA 72 low-frequency signal) (8 s)
+  kum_nudge.wav    - short low "buzz-BUZZ" sting played when he goes quiet (0.8 s)
   kum_success.wav  - bright rising chime when he passes (1.4 s)
 
 Usage: python tools/make_sounds.py [preview_png_dir]
@@ -126,13 +129,37 @@ def make_urgent():
     return master(track * pulse, drive=1.5)
 
 
+def square520(seconds):
+    """520 Hz square wave (rich in odd harmonics, which phone speakers reproduce well)."""
+    t = t_axis(seconds)
+    s = np.sign(np.sin(2 * np.pi * 520 * t))
+    # Soften the edges a little so it is not harsh distortion, keep the harmonics.
+    s = np.tanh(4 * np.sin(2 * np.pi * 520 * t)) * 0.85 + 0.15 * s
+    return fade(s, 0.004, 0.008)
+
+
+def make_deep():
+    total = 8.0
+    track = np.zeros(int(total * SR))
+    at, cycle = 0.0, 0
+    # Temporal-3: three 0.5 s tones with 0.5 s gaps, then 1.5 s quiet.
+    while at < total - 0.5:
+        gain = min(1.0, 0.75 + cycle * 0.12)
+        for k in range(3):
+            if at + k * 1.0 < total - 0.5:
+                place(track, square520(0.5), at + k * 1.0, gain)
+        at += 3 * 1.0 + 1.5 - 0.5
+        cycle += 1
+    return master(track, drive=1.2)
+
+
 def make_nudge():
     total = 0.8
     track = np.zeros(int(total * SR))
-    place(track, bell(note(88), 0.5, decay=5.5), 0.0, 0.8)    # E6
-    place(track, bell(note(93), 0.7, decay=4.5), 0.16, 1.0)   # A6
-    place(track, beep(1760, 0.06), 0.16, 0.25)
-    return master(track, drive=1.5)
+    place(track, square520(0.2), 0.0, 0.8)
+    place(track, square520(0.32), 0.3, 1.0)
+    place(track, bell(note(81), 0.5, decay=5.0, bright=0.5), 0.3, 0.35)   # A5 on top, for clarity
+    return master(track, drive=1.3)
 
 
 def make_success():
@@ -161,6 +188,7 @@ def main():
         "kum_rise": make_rise(),
         "kum_classic": make_classic(),
         "kum_urgent": make_urgent(),
+        "kum_deep": make_deep(),
         "kum_nudge": make_nudge(),
         "kum_success": make_success(),
     }
