@@ -125,6 +125,12 @@ struct OnboardingView: View {
                                  granted: model.micGranted) {
                 Task { await model.requestMic() }
             }
+            OnboardingPermission(title: "תנועה וצעדים",
+                                 detail: "כדי לדעת שבאמת קמת והלכת.",
+                                 icon: "figure.walk",
+                                 granted: model.stepsGranted) {
+                model.requestStepsAccess()
+            }
             OnboardingPermission(title: "התראות",
                                  detail: "תזכורת יום לפני שתוקף ההתקנה נגמר.",
                                  icon: "bell.fill",

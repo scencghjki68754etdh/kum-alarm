@@ -225,7 +225,7 @@ struct StatusPill: View {
         .background(color.opacity(0.12), in: Capsule())
         .overlay(Capsule().strokeBorder(color.opacity(0.25)))
         .onAppear {
-            guard pulsing else { return }
+            guard pulsing, !QAMode.active else { return }
             withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) { on = true }
         }
     }

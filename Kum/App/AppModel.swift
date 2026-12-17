@@ -35,6 +35,10 @@ final class AppModel: ObservableObject {
     private var wakeTimer: Timer?
     private var backupTimer: Timer?
     private var isPushing = false
+    private var callKind: SessionKind = .wake
+    private var nextRingNotBefore = Date.distantPast
+    private var lastAlarmStop = Date.distantPast
+    @Published private(set) var stepsGranted = MotionSensor.stepsAuthorized
     private var isActive = true
 
     private init() {
@@ -53,8 +57,81 @@ final class AppModel: ObservableObject {
             applyQA(args[qaIndex + 1])
             return
         }
+        wireCalls()
         if let plan, plan.phase != .done, settings.nightMode { startNight() }
         scheduleWakeTimer()
+    }
+
+    // MARK: Wake call (lock screen)
+
+    private func wireCalls() {
+        let call = WakeCall.shared
+        call.onAnswer = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.startSession(self.callKind, viaCall: true)
+            }
+        }
+        call.onAudioActivated = { [weak self] in
+            MainActor.assumeIsolated { self?.activeSession?.callAudioActivated() }
+        }
+        call.onEnd = { [weak self] answered, byApp in
+            MainActor.assumeIsolated { self?.callEnded(answered: answered, byApp: byApp) }
+        }
+        call.onRefused = { [weak self] in
+            MainActor.assumeIsolated { self?.callRefused() }
+        }
+    }
+
+    /// Rings the lock-screen call (app in the background), at most once every 12 seconds.
+    private func ringCall(_ kind: SessionKind) {
+        guard !WakeCall.shared.isRinging, !WakeCall.shared.isActive else { return }
+        let wait = nextRingNotBefore.timeIntervalSinceNow
+        if wait > 0 {
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                evaluate(reason: "ring again")
+            }
+            return
+        }
+        callKind = kind
+        let name = settings.displayName
+        WakeCall.shared.ring(callerName: kind == .check ? "קום · בדיקת פתע, \(name)" : "קום · \(name), הגיע הזמן לקום")
+    }
+
+    /// iOS refused the call: ring the system alarm right away instead.
+    private func callRefused() {
+        kumLog.error("call refused, system alarm now")
+        let title = wakeTitle
+        Task { _ = try? await scheduler.schedule(at: [Date().addingTimeInterval(3)], title: title, sound: nil) }
+    }
+
+    private func callEnded(answered: Bool, byApp: Bool) {
+        guard !byApp else { return }
+        nextRingNotBefore = Date().addingTimeInterval(12)
+        if answered, let session = activeSession, !session.verified {
+            // He hung up before he proved anything: the call comes back.
+            kumLog.notice("hung up before passing: calling again")
+            stopBackupKeeper()
+            activeSession?.end()
+            activeSession = nil
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 12_500_000_000)
+            evaluate(reason: answered ? "hung up" : "missed call")
+        }
+    }
+
+    /// The system alarm's stop button: the app is about to open, so start directly, not by call.
+    func alarmStopped() {
+        lastAlarmStop = Date()
+        evaluate(reason: "alarm stopped")
+    }
+
+    func requestStepsAccess() {
+        MotionSensor.requestStepsAccess { [weak self] ok in
+            MainActor.assumeIsolated { self?.stepsGranted = ok }
+        }
     }
 
     // MARK: Screenshot mode
@@ -79,6 +156,8 @@ final class AppModel: ObservableObject {
         case "home-morning":
             demo.phase = .verified
             demo.verifiedAt = Date().addingTimeInterval(-300)
+            demo.lastReport = WakeReport(startedAt: Date().addingTimeInterval(-552), passedAt: Date().addingTimeInterval(-300),
+                                         answers: 5, clearAnswers: 3, nudges: 2, steps: 23, averageLatency: 1.6)
             plan = demo
         case "wake", "wake-offline", "goodmorning":
             plan = demo
@@ -92,8 +171,10 @@ final class AppModel: ObservableObject {
                                   aiLine: "ישראל, השעה 07:02. יש לך פגישה ב-9:30. רגליים על הרצפה, עכשיו!",
                                   userLine: "כן כן, אני קם",
                                   answers: 1,
-                                  analysis: VoiceAnalysis(latency: 1.4, duration: 0.5, level: 0.04),
-                                  verified: false, notice: nil, level: 0.35)
+                                  analysis: VoiceAnalysis(latency: 1.4, duration: 2.1, level: 0.04),
+                                  verified: false, notice: nil, level: 0.35,
+                                  progress: WakeProgress(clearAnswers: 1, required: 3, thinkingOK: true, standingOK: false,
+                                                         steps: 0, stillFor: 42, moved: false, lastLatency: 1.4))
             case "wake-offline":
                 session.applyDemo(status: .offline,
                                   aiLine: "ישראל, קום! השעה 07:02.",
@@ -102,7 +183,11 @@ final class AppModel: ObservableObject {
                                   notice: "אין חיבור לבינה המלאכותית. אני ממשיך בקול של הטלפון.", level: 0.2)
             default:
                 session.applyDemo(status: .verified, aiLine: "", userLine: "", answers: 3,
-                                  analysis: nil, verified: true, notice: nil, level: 0.1)
+                                  analysis: nil, verified: true, notice: nil, level: 0.1,
+                                  progress: WakeProgress(clearAnswers: 3, required: 3, thinkingOK: true, standingOK: true,
+                                                         steps: 23, stillFor: 1, moved: true, lastLatency: 0.9),
+                                  report: WakeReport(startedAt: Date().addingTimeInterval(-252), passedAt: Date(),
+                                                     answers: 5, clearAnswers: 3, nudges: 2, steps: 23, averageLatency: 1.6))
             }
             activeSession = session
         default:
@@ -272,19 +357,26 @@ final class AppModel: ObservableObject {
         }
         guard activeSession == nil, let p = plan else { return }
         let now = Date()
+        let due: SessionKind?
         switch p.phase {
-        case .armed:
-            if now >= p.wakeTime.addingTimeInterval(-5) {
-                kumLog.notice("starting wake (\(reason, privacy: .public))")
-                startSession(.wake)
+        case .armed: due = now >= p.wakeTime.addingTimeInterval(-5) ? .wake : nil
+        case .verified: due = (p.checkDueAt.map { now >= $0 } ?? false) ? .check : nil
+        case .done: due = nil
+        }
+        guard let kind = due else { return }
+        if isActive {
+            WakeCall.shared.end()
+            kumLog.notice("starting \(kind.rawValue, privacy: .public) on screen (\(reason, privacy: .public))")
+            startSession(kind)
+        } else if Date().timeIntervalSince(lastAlarmStop) < 6 {
+            // The alarm was just stopped and the app is opening: wait for it.
+            Task {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                evaluate(reason: "after alarm stop")
             }
-        case .verified:
-            if let due = p.checkDueAt, now >= due {
-                kumLog.notice("starting check (\(reason, privacy: .public))")
-                startSession(.check)
-            }
-        case .done:
-            break
+        } else {
+            kumLog.notice("ringing \(kind.rawValue, privacy: .public) call (\(reason, privacy: .public))")
+            ringCall(kind)
         }
     }
 
@@ -292,7 +384,7 @@ final class AppModel: ObservableObject {
         startSession(.test)
     }
 
-    private func startSession(_ kind: SessionKind) {
+    private func startSession(_ kind: SessionKind, viaCall: Bool = false) {
         guard activeSession == nil else { return }
         stopNight()
         let p = plan
@@ -304,15 +396,28 @@ final class AppModel: ObservableObject {
                                       intensity: p?.intensity ?? settings.intensity,
                                       now: Date())
         let session = WakeSession(kind: kind, context: context, apiKey: Keychain.readKey(),
-                                  model: settings.model, voice: settings.voice, background: !isActive)
+                                  model: settings.model, voice: settings.voice, background: !isActive,
+                                  viaCall: viaCall)
         session.onVerified = { [weak self] kind in self?.sessionVerified(kind) }
         activeSession = session
-        session.start(alarmSound: kind == .test ? nil : settings.sound)
+        // On a call the ringtone already did the waking; on screen the alarm sound opens.
+        session.start(alarmSound: kind == .test || viaCall ? nil : settings.sound)
         if kind != .test { startBackupKeeper() }
     }
 
     private func sessionVerified(_ kind: SessionKind) {
         stopBackupKeeper()
+        if kind == .wake, var p = plan, let report = activeSession?.report {
+            p.lastReport = report
+            setPlan(p)
+        }
+        if WakeCall.shared.isActive {
+            // Let the good-morning line play, then hang up.
+            Task {
+                try? await Task.sleep(nanoseconds: 9_000_000_000)
+                WakeCall.shared.end()
+            }
+        }
         switch kind {
         case .wake:
             guard var p = plan else { return }
@@ -354,6 +459,7 @@ final class AppModel: ObservableObject {
     /// The "close" button after a passed conversation.
     func closeSession() {
         stopBackupKeeper()
+        if WakeCall.shared.isActive { WakeCall.shared.end() }
         activeSession?.end()
         activeSession = nil
         scheduleWakeTimer()

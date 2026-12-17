@@ -1,5 +1,10 @@
 import SwiftUI
 
+/// Screenshot mode: endless animations are paused so the UI tests do not wait for an idle app.
+enum QAMode {
+    static let active = ProcessInfo.processInfo.arguments.contains("-qaScreen")
+}
+
 // MARK: - Sunrise dial
 
 /// The night as an arc: the sun travels from now (right) to the wake time (left).
@@ -46,7 +51,7 @@ struct SunriseDial: View {
                     .position(ArcPath.point(center: center, radius: radius, t: 1).offset(dy: 16))
 
                 // The traveller
-                TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion)) { tl in
+                TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion || QAMode.active)) { tl in
                     let pulse = reduceMotion ? 0 : (sin(tl.date.timeIntervalSinceReferenceDate * 2) + 1) / 2
                     let pos = ArcPath.point(center: center, radius: radius, t: p)
                     ZStack {
@@ -241,8 +246,9 @@ struct PresetChip: View {
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .environment(\.layoutDirection, .leftToRight)
                 .foregroundStyle(selected ? Theme.onAccent : Theme.text)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
                 .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.surfaceRaised), in: Capsule())
                 .overlay(Capsule().strokeBorder(selected ? Color.clear : Theme.border))
         }
@@ -267,6 +273,7 @@ struct InfoChip: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
         .background(Theme.surfaceRaised.opacity(0.8), in: Capsule())
         .overlay(Capsule().strokeBorder(Theme.border))
     }

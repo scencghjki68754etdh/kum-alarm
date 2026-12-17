@@ -51,6 +51,8 @@
 	<string>כדי לצלצל בשעה שביקשת, גם כשהטלפון על שקט, ולחזור לצלצל עד שתקום.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>כדי לסרוק את המפתח מהמסך של המחשב. התמונה לא נשמרת.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>כדי לספור צעדים בבוקר ולדעת שבאמת קמת והלכת, ולא נשארת במיטה.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>כדי שתוכל לענות בקול לשעון המעורר בבוקר. הקול נשלח לשירות הבינה המלאכותית רק בזמן שיחת ההשכמה ולא נשמר באפליקציה.</string>
 </dict>

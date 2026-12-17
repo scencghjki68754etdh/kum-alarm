@@ -18,6 +18,10 @@ final class WakeSession: ObservableObject, Identifiable {
     /// Clear answers (the ones that count).
     @Published private(set) var answers = 0
     @Published private(set) var lastAnalysis: VoiceAnalysis?
+    @Published private(set) var motionNow: MotionSensor.Snapshot?
+    @Published private(set) var progress = WakeProgress()
+    @Published private(set) var report: WakeReport?
+    let viaCall: Bool
     @Published private(set) var micActive = false
     @Published private(set) var verified = false
     @Published private(set) var notice: String?
@@ -68,6 +72,18 @@ final class WakeSession: ObservableObject, Identifiable {
     private var levelSum: Float = 0
     private var liveUserText = ""
     private var pendingResponse = false
+    private var micMutedUntil = Date.distantPast
+    private var audioReady = false
+    private var totalAnswers = 0
+    private var latencies: [Double] = []
+    private var responseHadAudio = false
+    private var toolFollowUp = false
+    private let motionSensor = MotionSensor()
+    private var sessionCreatedAt = Date()
+    private var kickedOffHere = false
+    private var aiItemID: String?
+    private var aiFullText = ""
+    private var captionTimer: Timer?
     private var hasOpened = false
     private var lastHeardAt = Date()
     private var engineDownSince: Date?
@@ -77,8 +93,10 @@ final class WakeSession: ObservableObject, Identifiable {
     private var effectPlaying = false
     private var lastOfflineLine = Date.distantPast
 
-    init(kind: SessionKind, context: Prompts.Context, apiKey: String?, model: String, voice: String, background: Bool) {
+    init(kind: SessionKind, context: Prompts.Context, apiKey: String?, model: String, voice: String, background: Bool,
+         viaCall: Bool = false) {
         self.kind = kind
+        self.viaCall = viaCall
         self.context = context
         self.apiKey = apiKey
         self.model = model
@@ -94,7 +112,13 @@ final class WakeSession: ObservableObject, Identifiable {
         self.alarmSound = alarmSound
         kumLog.notice("session start kind=\(self.kind.rawValue, privacy: .public) background=\(self.background)")
         observeAudioSession()
-        startAudio()
+        motionSensor.start()
+        if viaCall {
+            // CallKit turns the audio on a moment after he answers (callAudioActivated).
+            installAudioCallbacks()
+        } else {
+            startAudio()
+        }
         if let sound = alarmSound {
             // The alarm sound first, loud; the voice comes in over it after a few seconds.
             let length = audio.playEffect(sound.fileName)
@@ -110,6 +134,18 @@ final class WakeSession: ObservableObject, Identifiable {
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.onTick() }
         }
+        captionTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateCaption() }
+        }
+    }
+
+    /// Shows the voice's words in step with what has actually been heard.
+    private func updateCaption() {
+        guard !shutDown, let item = aiItemID, !aiFullText.isEmpty, audio.isSpeaking else { return }
+        let words = aiFullText.split(separator: " ", omittingEmptySubsequences: false)
+        let shown = Int((Double(words.count) * audio.progress(of: item)).rounded(.up))
+        let text = words.prefix(max(1, shown)).joined(separator: " ")
+        if text != aiLine { aiLine = text }
     }
 
     /// The app came to the foreground: if the session started in the background without the mic, add it now.
@@ -123,16 +159,23 @@ final class WakeSession: ObservableObject, Identifiable {
         audio.resumeIfNeeded()
     }
 
+    /// The call's audio is on: start the engine without activating the session ourselves.
+    func callAudioActivated() {
+        guard viaCall, !shutDown, !audioReady else { return }
+        kumLog.notice("call audio active")
+        startAudio(activate: false)
+    }
+
     /// Typing sums is the way out when the voice cannot hear him (offline, or no mic permission).
     var mathAvailable: Bool { isOffline || !AudioIO.micPermissionGranted }
 
     /// While this is true the app keeps the system alarms away from the voice. It turns false
-    /// when he has not been heard for 3 minutes or the audio has been dead for 20 seconds,
+    /// when he has not been heard for 2 minutes or the audio has been dead for 20 seconds,
     /// so the system alarms ring again.
     var keepsAlarmsAway: Bool {
         guard !shutDown, !verified else { return false }
         if let down = engineDownSince, Date().timeIntervalSince(down) > 20 { return false }
-        return Date().timeIntervalSince(lastHeardAt) < 180
+        return Date().timeIntervalSince(lastHeardAt) < 120
     }
 
     func end() {
@@ -140,6 +183,8 @@ final class WakeSession: ObservableObject, Identifiable {
         ended = true
         tick?.invalidate()
         tick = nil
+        captionTimer?.invalidate()
+        captionTimer = nil
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers.removeAll()
         shutdown()
@@ -151,18 +196,22 @@ final class WakeSession: ObservableObject, Identifiable {
         client?.disconnect()
         client = nil
         audio.stop()
+        motionSensor.stop()
         synth.stopSpeaking(at: .immediate)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if !viaCall {
+            // On a call CallKit owns the audio session.
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         level = 0
     }
 
     // MARK: Audio
 
-    private func startAudio() {
+    private func startAudio(activate: Bool = true) {
         installAudioCallbacks()
         let wantMic = AudioIO.micPermissionGranted
         do {
-            try AudioIO.configureSession(background: background, wantMic: wantMic)
+            try AudioIO.configureSession(background: viaCall ? false : background, wantMic: wantMic, activate: activate)
             try audio.start(withMic: wantMic)
         } catch {
             kumLog.error("audio with mic failed: \(error.localizedDescription, privacy: .public)")
@@ -174,6 +223,8 @@ final class WakeSession: ObservableObject, Identifiable {
             }
         }
         micActive = audio.micRunning
+        audioReady = audio.engineRunning
+        if viaCall { WakeCall.useSpeaker() }
     }
 
     private func installAudioCallbacks() {
@@ -190,6 +241,9 @@ final class WakeSession: ObservableObject, Identifiable {
             Task { @MainActor in
                 self.voiceQuietSince = Date()
                 self.lastActivity = Date()
+                // A short tail, so the room's echo of the last word is not taken for him.
+                self.micMutedUntil = Date().addingTimeInterval(0.35)
+                if !self.aiFullText.isEmpty { self.aiLine = self.aiFullText }
             }
         }
         audio.onOutputLevel = { @Sendable [weak self] value in
@@ -212,6 +266,8 @@ final class WakeSession: ObservableObject, Identifiable {
 
     private func sendMic(_ data: Data) {
         guard sessionReady, micOpen, !shutDown, !verified else { return }
+        // Half duplex: while the voice or an alarm sound plays, the phone hears itself, not him.
+        guard !audio.isSpeaking, !audio.effectPlaying, Date() >= micMutedUntil else { return }
         client?.send(RealtimeMessages.appendAudio(data))
     }
 
@@ -254,6 +310,7 @@ final class WakeSession: ObservableObject, Identifiable {
         c.onClose = { [weak self] reason, http in self?.handleClose(reason: reason, http: http) }
         client = c
         sessionReady = false
+        kickedOffHere = false
         connectStartedAt = Date()
         if status != .offline { status = reconnects == 0 ? .connecting : .reconnecting }
         c.connect(apiKey: key, model: model)
@@ -281,6 +338,13 @@ final class WakeSession: ObservableObject, Identifiable {
         responseActive = false
         audio.interruptPlayback()
         connect()
+    }
+
+    private func kickoffIfReady() {
+        guard sessionReady, audioReady, !kickedOffHere, !shutDown, !isOffline, Date() >= introUntil else { return }
+        guard configConfirmed || Date().timeIntervalSince(sessionCreatedAt) > 4 else { return }
+        kickedOffHere = true
+        kickoff()
     }
 
     private func kickoff() {
@@ -320,36 +384,33 @@ final class WakeSession: ObservableObject, Identifiable {
         case .sessionCreated:
             // Settings first, then speak at once: the server handles events in order,
             // so the first words already use the voice and the instructions.
+            // Settings first; the voice starts once they took (see kickoffIfReady), so a
+            // refused setting restarts the connection before he heard anything.
             sendSessionUpdate()
             sessionReady = true
+            sessionCreatedAt = Date()
             reconnectsResetIfStable()
-            let wait = introUntil.timeIntervalSinceNow
-            if wait <= 0 {
-                kickoff()
-            } else {
-                let current = client
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                    guard let self, !self.shutDown, self.client === current else { return }
-                    self.kickoff()
-                }
-            }
+            kickoffIfReady()
         case .sessionUpdated:
             configConfirmed = true
+            kickoffIfReady()
         case .audioDelta(let itemID, let data):
             if effectPlaying {
                 audio.stopEffect()
                 effectPlaying = false
             }
+            responseHadAudio = true
+            if let itemID, itemID != aiItemID { aiItemID = itemID }
             audio.play(pcm16: data, itemID: itemID)
             if status != .verified { status = .speaking }
             lastActivity = Date()
             reconnects = 0      // the connection works again
         case .transcriptDelta(let delta):
             transcriptBuffer += delta
-            aiLine = transcriptBuffer
+            aiFullText = transcriptBuffer
         case .transcriptDone(let text):
-            if !text.isEmpty { aiLine = text }
+            if !text.isEmpty { aiFullText = text }
+            if !audio.isSpeaking { aiLine = aiFullText }
             transcriptBuffer = ""
         case .userTranscript(let text):
             let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -375,9 +436,6 @@ final class WakeSession: ObservableObject, Identifiable {
             } else {
                 answerLatency = nil
             }
-            if let cut = audio.interruptPlayback(), cut.playedMs > 0 {
-                client?.send(RealtimeMessages.truncate(itemID: cut.itemID, audioEndMs: cut.playedMs))
-            }
             if status != .verified { status = .listening }
             lastActivity = Date()
         case .speechStopped(let endMs):
@@ -391,7 +449,11 @@ final class WakeSession: ObservableObject, Identifiable {
             let analysis = VoiceAnalysis(latency: answerLatency, duration: duration,
                                          level: levelCount > 0 ? levelSum / Float(levelCount) : 0)
             lastAnalysis = analysis
+            totalAnswers += 1
+            if let l = analysis.latency { latencies.append(l) }
             if analysis.clear { answers += 1 }
+            progress.clearAnswers = answers
+            progress.lastLatency = analysis.latency
             kumLog.notice("answer clear=\(analysis.clear) dur=\(duration) level=\(analysis.level) latency=\(analysis.latency ?? -1)")
             speechStartMs = nil
             lastActivity = Date()
@@ -403,24 +465,35 @@ final class WakeSession: ObservableObject, Identifiable {
                 requestResponseWhenFree()
                 markVerified()
             } else if !verified {
-                client?.send(RealtimeMessages.systemNote(analysis.note(clearCount: answers, required: requiredAnswers)))
+                var note = analysis.note(clearCount: answers, required: requiredAnswers)
+                let movement = MotionSensor.note(motionSensor.snapshot)
+                if !movement.isEmpty { note = String(note.dropLast()) + " " + movement + "]" }
+                client?.send(RealtimeMessages.systemNote(note))
                 // With the full settings the server waits for us; with the minimal ones it answers by itself.
                 if configLevel < 3 { requestResponseWhenFree() }
             }
-        case .functionCall(let name, let callID, _):
+        case .functionCall(let name, let callID, let arguments):
             if verified {
                 // Already released: close the call without another round of talk.
                 client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: true, message: "כבר אושר. אל תגיד יותר כלום."))
             } else {
-                handleTool(name: name, callID: callID)
+                handleTool(name: name, callID: callID, arguments: arguments)
             }
         case .responseCreated:
             responseActive = true
+            responseHadAudio = false
             responseStartedAt = Date()
             transcriptBuffer = ""
+            aiFullText = ""
+            aiItemID = nil
         case .responseDone:
             responseActive = false
             lastActivity = Date()
+            if toolFollowUp {
+                // A response that only reported progress said nothing: let him hear the next line.
+                toolFollowUp = false
+                if !responseHadAudio && !verified { pendingResponse = true }
+            }
             if pendingResponse {
                 pendingResponse = false
                 requestResponse()
@@ -435,7 +508,16 @@ final class WakeSession: ObservableObject, Identifiable {
         if status == .reconnecting { status = .speaking }
     }
 
-    private func handleTool(name: String, callID: String) {
+    private func handleTool(name: String, callID: String, arguments: String) {
+        if name == "report_progress" {
+            let json = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any] ?? [:]
+            if json["thinking_ok"] as? Bool == true { progress.thinkingOK = true }
+            if json["standing_ok"] as? Bool == true { progress.standingOK = true }
+            kumLog.notice("progress thinking=\(self.progress.thinkingOK) standing=\(self.progress.standingOK)")
+            client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: true, message: "נרשם. תמשיך."))
+            toolFollowUp = true
+            return
+        }
         guard name == "confirm_awake" else {
             client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: false, message: "כלי לא מוכר"))
             requestResponseWhenFree()
@@ -451,6 +533,10 @@ final class WakeSession: ObservableObject, Identifiable {
 
     private func markVerified() {
         guard !verified else { return }
+        let snap = motionSensor.snapshot
+        report = WakeReport(startedAt: startedAt, passedAt: Date(), answers: totalAnswers, clearAnswers: answers,
+                            nudges: nudgeCount, steps: snap.steps,
+                            averageLatency: latencies.isEmpty ? nil : latencies.reduce(0, +) / Double(latencies.count))
         verified = true
         verifiedAt = Date()
         status = .verified
@@ -517,9 +603,16 @@ final class WakeSession: ObservableObject, Identifiable {
         }
         if audio.engineRunning {
             engineDownSince = nil
-        } else if engineDownSince == nil {
+            if !viaCall { audioReady = true }
+        } else if engineDownSince == nil, audioReady {
             engineDownSince = Date()
         }
+        let snap = motionSensor.snapshot
+        motionNow = snap
+        progress.required = requiredAnswers
+        progress.steps = snap.steps
+        progress.stillFor = snap.stillFor
+        progress.moved = snap.movedSinceStart
 
         if verified {
             let quiet = !responseActive && !audio.isSpeaking && !synth.isSpeaking
@@ -532,6 +625,8 @@ final class WakeSession: ObservableObject, Identifiable {
             speakOfflineLineIfQuiet()
             if isOffline { return }
         }
+
+        kickoffIfReady()
 
         if !sessionReady {
             // No answer from the server: drop this connection and try again.
@@ -563,7 +658,9 @@ final class WakeSession: ObservableObject, Identifiable {
                 audio.playEffect("kum_nudge.wav")
             }
             AudioIO.vibrate()
-            let note = Prompts.nudge(silentSeconds: Int(silent), attempt: nudgeCount, lowVolume: AudioIO.outputVolume < 0.35)
+            var note = Prompts.nudge(silentSeconds: Int(silent), attempt: nudgeCount, lowVolume: AudioIO.outputVolume < 0.35)
+            let movement = MotionSensor.note(motionSensor.snapshot)
+            if !movement.isEmpty { note = String(note.dropLast()) + " " + movement + "]" }
             client?.send(RealtimeMessages.systemNote(note))
             requestResponse()
         }
@@ -610,7 +707,10 @@ final class WakeSession: ObservableObject, Identifiable {
 
     /// Screenshot mode only: shows a state without audio or network.
     func applyDemo(status: Status, aiLine: String, userLine: String, answers: Int,
-                   analysis: VoiceAnalysis?, verified: Bool, notice: String?, level: Float) {
+                   analysis: VoiceAnalysis?, verified: Bool, notice: String?, level: Float,
+                   progress: WakeProgress? = nil, report: WakeReport? = nil) {
+        if let progress { self.progress = progress }
+        self.report = report
         self.status = status
         self.aiLine = aiLine
         self.userLine = userLine

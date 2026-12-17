@@ -27,6 +27,7 @@ final class AudioIO {
     private var pendingBuffers = 0
     private var generation = 0
     private var playedFrames: [String: Int] = [:]
+    private var queuedFrames: [String: Int] = [:]
     private var currentItemID: String?
 
     /// Gain on the voice; the voice model speaks softly for an alarm.
@@ -40,7 +41,7 @@ final class AudioIO {
     // MARK: Session
 
     /// Foreground: full duplex with echo cancellation. Background: mixable, so iOS lets it start.
-    static func configureSession(background: Bool, wantMic: Bool) throws {
+    static func configureSession(background: Bool, wantMic: Bool, activate: Bool = true) throws {
         let session = AVAudioSession.sharedInstance()
         if wantMic {
             if background {
@@ -53,7 +54,7 @@ final class AudioIO {
         }
         // Let the phone vibrate while the mic is open.
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-        try session.setActive(true)
+        if activate { try session.setActive(true) }
     }
 
     static var micPermissionGranted: Bool {
@@ -145,14 +146,21 @@ final class AudioIO {
         fxPlayer.volume = volume
         fxPlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
         if !fxPlayer.isPlaying { fxPlayer.play() }
-        return Double(buffer.frameLength) / buffer.format.sampleRate
+        let length = Double(buffer.frameLength) / buffer.format.sampleRate
+        effectUntil = Date().addingTimeInterval(length + 0.3)
+        return length
     }
 
     func stopEffect() {
         guard started else { return }
         fxPlayer.stop()
+        effectUntil = Date().addingTimeInterval(0.3)
         if engine.isRunning { fxPlayer.play() }
     }
+
+    /// An alarm sound is playing (plus a short tail).
+    var effectPlaying: Bool { Date() < effectUntil }
+    private var effectUntil = Date.distantPast
 
     static func effectBuffer(_ file: String) -> AVAudioPCMBuffer? {
         if let cached = fxCache[file] { return cached }
@@ -229,7 +237,10 @@ final class AudioIO {
         lock.lock()
         pendingBuffers += 1
         let gen = generation
-        if let itemID { currentItemID = itemID }
+        if let itemID {
+            currentItemID = itemID
+            queuedFrames[itemID, default: 0] += samples.count
+        }
         lock.unlock()
 
         let frames = samples.count
@@ -248,6 +259,14 @@ final class AudioIO {
             }
         }
         if !player.isPlaying { player.play() }
+    }
+
+    /// How much of an answer has been heard so far, 0...1 (for captions in step with the voice).
+    func progress(of itemID: String) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        let queued = queuedFrames[itemID] ?? 0
+        guard queued > 0 else { return 0 }
+        return min(1, Double(playedFrames[itemID] ?? 0) / Double(queued))
     }
 
     /// He started talking: cut the voice. Returns what was playing and how much he heard.

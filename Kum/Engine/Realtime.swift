@@ -96,12 +96,15 @@ enum RealtimeMessages {
         let format: [String: Any] = ["type": "audio/pcm", "rate": 24000]
         let turnDetection: [String: Any] = level >= 3 ? ["type": "server_vad"] : [
             "type": "server_vad",
-            "threshold": 0.6,
+            // A decimal, not a Double: 0.6 as a Double is written as 0.59999999999999998,
+            // and the server refuses the whole settings message for "too many decimal places".
+            "threshold": NSDecimalNumber(string: "0.5"),
             "prefix_padding_ms": 300,
-            "silence_duration_ms": 700,
+            "silence_duration_ms": 800,
             // The app answers each turn itself, after it adds its voice analysis.
             "create_response": false,
-            "interrupt_response": true
+            // The voice always finishes its sentence: its own echo must never cut it off.
+            "interrupt_response": false
         ]
         var input: [String: Any] = [
             "format": format,
@@ -123,6 +126,19 @@ enum RealtimeMessages {
             "description": Prompts.confirmToolDescription,
             "parameters": parameters
         ]
+        let flag: [String: Any] = ["type": "boolean"]
+        let note: [String: Any] = ["type": "string", "description": "מה ראית, במשפט קצר"]
+        let progressParameters: [String: Any] = [
+            "type": "object",
+            "properties": ["thinking_ok": flag, "standing_ok": flag, "note": note] as [String: Any],
+            "required": ["thinking_ok", "standing_ok"]
+        ]
+        let progressTool: [String: Any] = [
+            "type": "function",
+            "name": "report_progress",
+            "description": Prompts.progressToolDescription,
+            "parameters": progressParameters
+        ]
         let output: [String: Any] = ["format": format, "voice": voice]
         let audio: [String: Any] = ["input": input, "output": output]
         let session: [String: Any] = [
@@ -130,7 +146,7 @@ enum RealtimeMessages {
             "output_modalities": ["audio"],
             "instructions": instructions,
             "audio": audio,
-            "tools": [tool],
+            "tools": [tool, progressTool],
             "tool_choice": "auto"
         ]
         return ["type": "session.update", "session": session]

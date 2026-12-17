@@ -4,11 +4,12 @@ import SwiftUI
 struct Orb: View {
     var level: Float
     var tone: Color = Theme.accent
+    var toneDeep: Color = Theme.accentDeep
     var calm = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || QAMode.active)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let breathe = reduceMotion ? 0 : (sin(t * (calm ? 0.8 : 1.6)) + 1) / 2
             let lvl = CGFloat(min(1, max(0, level)))
@@ -32,7 +33,7 @@ struct Orb: View {
 
                 // Core
                 Circle()
-                    .fill(RadialGradient(colors: [Color.white.opacity(0.95), tone, Theme.accentDeep],
+                    .fill(RadialGradient(colors: [Color.white.opacity(0.95), tone, toneDeep],
                                          center: .init(x: 0.42, y: 0.38), startRadius: 2, endRadius: 110))
                     .frame(width: 168, height: 168)
                     .overlay(

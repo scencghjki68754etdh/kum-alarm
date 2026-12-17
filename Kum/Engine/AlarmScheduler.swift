@@ -104,7 +104,7 @@ struct OpenKumIntent: LiveActivityIntent {
     init() { self.alarmID = "" }
 
     func perform() async throws -> some IntentResult {
-        await MainActor.run { AppModel.shared.evaluate(reason: "alarm button") }
+        await MainActor.run { AppModel.shared.alarmStopped() }
         return .result()
     }
 }

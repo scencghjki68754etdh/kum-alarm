@@ -25,6 +25,7 @@ struct WakePlan: Codable, Equatable {
     var verifiedAt: Date?
     var checkDueAt: Date?
     var armedAt: Date?
+    var lastReport: WakeReport?
 
     private static let key = "kum.plan.v1"
 
@@ -150,6 +151,47 @@ struct VoiceAnalysis: Equatable {
             text += " הוא כבר עמד בכל המדידות. אם התשובות שלו הגיוניות והוא נשמע ער, תקרא עכשיו לכלי confirm_awake, בלי לחפור עוד."
         }
         return text + "]"
+    }
+}
+
+/// The stages of waking, shown live on the wake screen.
+struct WakeProgress: Equatable {
+    var clearAnswers = 0
+    var required = 3
+    /// He answered a thinking question correctly (reported by the voice model).
+    var thinkingOK = false
+    /// He said he is out of bed and gave a detail (reported by the voice model).
+    var standingOK = false
+    var steps = 0
+    var stillFor: Double = 0
+    var moved = false
+    var lastLatency: Double?
+
+    var voiceOK: Bool { clearAnswers >= required }
+    /// Walking, or the phone moved in the last 20 seconds.
+    var movingOK: Bool { steps >= 8 || (moved && stillFor < 20) }
+    var passedCount: Int { [voiceOK, thinkingOK, standingOK, movingOK].filter { $0 }.count }
+}
+
+/// What the morning looked like, kept for the home screen.
+struct WakeReport: Codable, Equatable {
+    var startedAt: Date
+    var passedAt: Date
+    var answers: Int
+    var clearAnswers: Int
+    var nudges: Int
+    var steps: Int
+    var averageLatency: Double?
+
+    var seconds: Int { max(0, Int(passedAt.timeIntervalSince(startedAt))) }
+
+    /// "4 דקות ו-12 שניות" / "52 שניות".
+    var durationText: String {
+        let m = seconds / 60
+        let s = seconds % 60
+        if m == 0 { return "\(s) שניות" }
+        if s == 0 { return HebrewTime.minutes(m) }
+        return HebrewTime.minutes(m) + " ו-\(s) שניות"
     }
 }
 

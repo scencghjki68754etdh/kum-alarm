@@ -158,6 +158,19 @@ final class RealtimeTests: XCTestCase {
         XCTAssertNotNil(minimalSession["tools"])
     }
 
+    /// The server refuses numbers with many decimal places (seen on the device: a threshold of
+    /// 0.6 went out as 0.59999999999999998 and every session setting was rejected).
+    func testSettingsHaveNoLongDecimals() throws {
+        for level in 0...3 {
+            let msg = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", level: level)
+            let data = try JSONSerialization.data(withJSONObject: msg)
+            let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+            XCTAssertNil(text.range(of: #"\d\.\d{4,}"#, options: .regularExpression), "level \(level): \(text)")
+            if level < 3 { XCTAssertTrue(text.contains("\"threshold\":0.5"), text) }
+            if level < 3 { XCTAssertTrue(text.contains("\"interrupt_response\":false"), text) }
+        }
+    }
+
     func testEveryEventHasALogName() {
         XCTAssertEqual(RealtimeEvent.functionCall(name: "confirm_awake", callID: "c", arguments: "{}").logName, "function.confirm_awake")
         XCTAssertEqual(RealtimeEvent.error(message: "m", code: "x", param: "session.audio").logName, "error(x, session.audio)")
@@ -199,6 +212,51 @@ final class VoiceAnalysisTests: XCTestCase {
         XCTAssertTrue(text.contains("בלי שיחת חולין"))
         XCTAssertTrue(Prompts.instructions(Prompts.Context(kind: .wake, name: "ישראל", planText: "", wakeTime: nil,
                                                            leaveTime: nil, intensity: .nudnik, now: Date())).contains("ניתוח הקול"))
+    }
+}
+
+final class ProgressTests: XCTestCase {
+    func testStagesCount() {
+        var p = WakeProgress()
+        XCTAssertEqual(p.passedCount, 0)
+        p.clearAnswers = 3
+        p.thinkingOK = true
+        XCTAssertEqual(p.passedCount, 2)
+        p.steps = 12
+        XCTAssertTrue(p.movingOK)
+        p.standingOK = true
+        XCTAssertEqual(p.passedCount, 4)
+    }
+
+    func testMovingNeedsRecentMovementOrSteps() {
+        XCTAssertFalse(WakeProgress(steps: 0, stillFor: 60, moved: true).movingOK)
+        XCTAssertTrue(WakeProgress(steps: 0, stillFor: 5, moved: true).movingOK)
+        XCTAssertFalse(WakeProgress(steps: 3, stillFor: 5, moved: false).movingOK)
+    }
+
+    func testReportDuration() {
+        let start = Date()
+        XCTAssertEqual(WakeReport(startedAt: start, passedAt: start.addingTimeInterval(52), answers: 3, clearAnswers: 3,
+                                  nudges: 0, steps: 0, averageLatency: nil).durationText, "52 שניות")
+        XCTAssertEqual(WakeReport(startedAt: start, passedAt: start.addingTimeInterval(252), answers: 3, clearAnswers: 3,
+                                  nudges: 0, steps: 0, averageLatency: nil).durationText, "4 דקות ו-12 שניות")
+    }
+}
+
+final class MotionTests: XCTestCase {
+    func testMovementRule() {
+        XCTAssertFalse(MotionSensor.isMovement(gravityMagnitude: 1.0))     // lying still
+        XCTAssertFalse(MotionSensor.isMovement(gravityMagnitude: 1.08))
+        XCTAssertTrue(MotionSensor.isMovement(gravityMagnitude: 1.3))      // picked up, walking
+        XCTAssertTrue(MotionSensor.isMovement(gravityMagnitude: 0.7))
+    }
+
+    func testMotionNoteForTheModel() {
+        let still = MotionSensor.Snapshot(stillFor: 45, steps: 0, movedSinceStart: false)
+        XCTAssertTrue(MotionSensor.note(still).contains("לא זז"))
+        let walking = MotionSensor.Snapshot(stillFor: 2, steps: 14, movedSinceStart: true)
+        XCTAssertTrue(MotionSensor.note(walking).contains("14 צעדים"))
+        XCTAssertEqual(MotionSensor.note(MotionSensor.Snapshot(stillFor: 5, steps: 0, movedSinceStart: false)), "")
     }
 }
 

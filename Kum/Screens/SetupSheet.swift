@@ -97,15 +97,12 @@ struct SetupSheet: View {
                 .frame(height: 150)
                 .clipped()
                 .environment(\.locale, Locale(identifier: "he_IL"))
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Theme.Space.s) {
-                    ForEach(Self.presets, id: \.self) { text in
-                        PresetChip(text: text, selected: HebrewTime.clock(time) == text) {
-                            withAnimation(Theme.ease) { time = Self.time(from: text) }
-                        }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.Space.s), count: 4), spacing: Theme.Space.s) {
+                ForEach(Self.presets, id: \.self) { text in
+                    PresetChip(text: text, selected: HebrewTime.clock(time) == text) {
+                        withAnimation(Theme.ease) { time = Self.time(from: text) }
                     }
                 }
-                .padding(.horizontal, 2)
             }
             HStack(spacing: Theme.Space.s) {
                 Image(systemName: "bed.double.fill")

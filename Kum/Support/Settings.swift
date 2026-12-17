@@ -88,8 +88,8 @@ enum ModelOption: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .mini: return "מהיר וחסכוני"
-        case .full: return "חכם יותר, יקר יותר"
+        case .mini: return "חסכוני (מבין עברית פחות טוב)"
+        case .full: return "חכם (מומלץ)"
         }
     }
 }
@@ -97,7 +97,7 @@ enum ModelOption: String, CaseIterable, Identifiable {
 struct AppSettings: Codable, Equatable {
     var name: String = ""
     var voice: String = VoiceOption.cedar.rawValue
-    var model: String = ModelOption.mini.rawValue
+    var model: String = ModelOption.full.rawValue
     var intensity: Intensity = .nudnik
     var repeatMinutes: Int = 3
     var chainMinutes: Int = 30
@@ -121,8 +121,15 @@ struct AppSettings: Codable, Equatable {
 
     static func load(from defaults: UserDefaults = .standard) -> AppSettings {
         guard let data = defaults.data(forKey: key),
-              let value = try? JSONDecoder().decode(AppSettings.self, from: data) else {
+              var value = try? JSONDecoder().decode(AppSettings.self, from: data) else {
             return AppSettings()
+        }
+        // Version 1.2 moves everyone once to the larger model: it understands Hebrew far better.
+        let migrated = "kum.settings.model.v12"
+        if !defaults.bool(forKey: migrated) {
+            value.model = ModelOption.full.rawValue
+            defaults.set(true, forKey: migrated)
+            value.save(to: defaults)
         }
         return value
     }

@@ -29,16 +29,17 @@ struct WakeView: View {
                     .padding(.top, Theme.Space.xl)
                 Spacer(minLength: Theme.Space.s)
                 ZStack {
-                    ProgressRing(segments: session.requiredAnswers,
-                                 filled: session.verified ? session.requiredAnswers : session.answers,
+                    ProgressRing(segments: 4,
+                                 filled: session.verified ? 4 : session.progress.passedCount,
                                  tint: session.verified ? Theme.success : Theme.accent)
-                        .frame(width: 262, height: 262)
+                        .frame(width: 232, height: 232)
                     Orb(level: session.verified ? 0.1 : session.level,
                         tone: session.verified ? Theme.success : Theme.accent,
+                        toneDeep: session.verified ? Color(hex: 0x15803D) : Theme.accentDeep,
                         calm: session.verified)
-                        .scaleEffect(0.74)
+                        .scaleEffect(0.64)
                 }
-                .frame(height: 280)
+                .frame(height: 244)
                 Spacer(minLength: Theme.Space.s)
                 if session.verified {
                     goodMorning
@@ -108,8 +109,8 @@ struct WakeView: View {
 
     private var subline: String {
         if session.verified { return "אתה ער. עכשיו לא חוזרים למיטה." }
-        let left = max(0, session.requiredAnswers - session.answers)
-        return left > 0 ? "עוד \(left) תשובות ברורות כדי שאשתוק" : "עוד רגע… תוכיח שאתה עומד"
+        let done = session.progress.passedCount
+        return done == 0 ? "ארבעה שלבים, ואני משתחרר ממך" : "עברת \(done) מתוך 4 שלבים"
     }
 
     private var statusText: String {
@@ -167,10 +168,7 @@ struct WakeView: View {
             if session.mathAvailable {
                 offlinePanel
             } else {
-                if let analysis = session.lastAnalysis {
-                    AnalysisRow(analysis: analysis)
-                        .transition(.opacity)
-                }
+                StagesPanel(progress: session.progress, analysis: session.lastAnalysis)
                 micHint
             }
 
@@ -258,6 +256,9 @@ struct WakeView: View {
                 .foregroundStyle(Theme.text.opacity(0.85))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+            if let report = session.report {
+                ReportGrid(report: report)
+            }
             if let plan = model.plan, !plan.planText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, session.kind == .wake {
                 Card {
                     Label("היום שלך", systemImage: "list.bullet.clipboard.fill")
@@ -297,6 +298,108 @@ struct WakeView: View {
         case .check: return "עברת את בדיקת הפתע. יום מוצלח!"
         case .test: return "ככה זה יישמע בבוקר. נתראה מחר."
         }
+    }
+}
+
+// MARK: - Stages
+
+/// The four stages of waking, live: what counts, what is missing, and the numbers behind it.
+struct StagesPanel: View {
+    let progress: WakeProgress
+    let analysis: VoiceAnalysis?
+
+    var body: some View {
+        VStack(spacing: 7) {
+            row(ok: progress.voiceOK, icon: "waveform", title: "קול ברור", value: voiceText)
+            row(ok: progress.thinkingOK, icon: "brain.head.profile", title: "חשיבה",
+                value: progress.thinkingOK ? "ענית נכון" : "ממתין לתשובה")
+            row(ok: progress.standingOK, icon: "figure.stand", title: "מחוץ למיטה",
+                value: progress.standingOK ? "אישרת שאתה עומד" : "עוד לא")
+            row(ok: progress.movingOK, icon: "figure.walk", title: "תנועה", value: movementText)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial.opacity(0.5), in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
+        .animation(Theme.ease, value: progress)
+    }
+
+    private var voiceText: String {
+        var text = "\(min(progress.clearAnswers, progress.required))/\(progress.required)"
+        if let a = analysis {
+            if a.clear {
+                text += a.latency.map { String(format: " · תגובה %.1f ש׳", $0) } ?? ""
+            } else if !a.long {
+                text += " · האחרונה קצרה מדי"
+            } else if a.loudness == .weak {
+                text += " · האחרונה חלשה מדי"
+            } else {
+                text += " · האחרונה איטית מדי"
+            }
+        }
+        return text
+    }
+
+    private var movementText: String {
+        if progress.steps > 0 { return "\(progress.steps) צעדים" }
+        if progress.stillFor >= 20 { return "הטלפון לא זז \(Int(progress.stillFor)) ש׳" }
+        return progress.moved ? "הטלפון זז" : "ממתין"
+    }
+
+    private func row(ok: Bool, icon: String, title: String, value: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(ok ? Theme.success : Theme.textMuted)
+            Image(systemName: icon)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 18)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.text)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(ok ? Theme.success : Theme.textMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The morning in numbers.
+struct ReportGrid: View {
+    let report: WakeReport
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            tile(icon: "stopwatch", value: report.durationText, label: "עד שקמת")
+            tile(icon: "waveform", value: "\(report.clearAnswers)/\(report.answers)", label: "תשובות ברורות")
+            tile(icon: "figure.walk", value: "\(report.steps)", label: "צעדים")
+            tile(icon: "bell.badge", value: "\(report.nudges)", label: "פעמים שדחקתי בך")
+        }
+    }
+
+    private func tile(icon: String, value: String, label: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+            Text(value)
+                .font(.system(.headline, design: .rounded).monospacedDigit())
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(Theme.textMuted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(Theme.surface.opacity(0.7), in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous).strokeBorder(Theme.border))
     }
 }
 

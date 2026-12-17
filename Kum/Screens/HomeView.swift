@@ -169,15 +169,11 @@ struct HomeView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, -Theme.Space.l)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Theme.Space.s) {
-                    InfoChip(icon: model.settings.sound.icon, text: model.settings.sound.title)
-                    InfoChip(icon: "repeat", text: "כל \(HebrewTime.minutes(model.settings.repeatMinutes))")
-                    InfoChip(icon: "flame.fill", text: plan.intensity.title)
-                    if model.settings.surpriseCheck {
-                        InfoChip(icon: "eye.fill", text: "בדיקת פתע")
-                    }
-                }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: Theme.Space.s), GridItem(.flexible())], spacing: Theme.Space.s) {
+                InfoChip(icon: "phone.arrow.down.left.fill", text: "שיחה על מסך הנעילה")
+                InfoChip(icon: model.settings.sound.icon, text: "צליל " + model.settings.sound.title)
+                InfoChip(icon: "repeat", text: "שוב כל \(HebrewTime.minutes(model.settings.repeatMinutes))")
+                InfoChip(icon: "flame.fill", text: plan.intensity.title)
             }
             .padding(.top, Theme.Space.xs)
         }
@@ -203,6 +199,10 @@ struct HomeView: View {
                         .foregroundStyle(Theme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if let report = plan.lastReport {
+                ReportGrid(report: report)
+                    .padding(.top, Theme.Space.xs)
             }
         }
     }

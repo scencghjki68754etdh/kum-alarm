@@ -173,6 +173,9 @@ struct PermissionsSection: View {
             PermissionRow(title: "מיקרופון", icon: "mic.fill", granted: model.micGranted, denied: false) {
                 Task { await model.requestMic() }
             }
+            PermissionRow(title: "תנועה וצעדים", icon: "figure.walk", granted: model.stepsGranted, denied: false) {
+                model.requestStepsAccess()
+            }
             PermissionRow(title: "התראות (תזכורת לפני שהתוקף נגמר)", icon: "bell.fill",
                           granted: notificationsAsked, denied: false) {
                 Task {
@@ -182,6 +185,8 @@ struct PermissionsSection: View {
             }
         } header: {
             Text("הרשאות")
+        } footer: {
+            Text("כדי ששיחת ההשכמה תצלצל גם במצב שינה: בהגדרות של האייפון, תחת מצבי ריכוז ואז שינה, תוסיף את \"קום\" לאפליקציות המותרות, ותגביר את עוצמת הצלצול. הצלצולים של מערכת השעון עוקפים את מצב השקט ואת מצבי הריכוז בכל מקרה.")
         }
         .task {
             let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
