@@ -55,10 +55,12 @@ enum VoiceOption: String, CaseIterable, Identifiable {
 
 /// The alarm sound played by the app when the wake-up starts, and again when he goes quiet.
 enum AlarmSound: String, CaseIterable, Identifiable {
-    case deep, rise, classic, urgent
+    case anthem, pulse, deep, rise, classic, urgent
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .anthem: return "המנון בוקר"
+        case .pulse: return "פעימה"
         case .deep: return "עמוק"
         case .rise: return "זריחה"
         case .classic: return "קלאסי"
@@ -67,6 +69,8 @@ enum AlarmSound: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
+        case .anthem: return "מוזיקה אנרגטית בעוצמה מלאה מהשנייה הראשונה, תופים ונשיפה נמוכה"
+        case .pulse: return "בס פועם ומוטיב השכמה שחוזר, דחוף אבל מוזיקלי"
         case .deep: return "צליל נמוך ועשיר, שבמחקרים העיר הכי טוב אנשים בשינה עמוקה. מומלץ"
         case .rise: return "פעמונים שעולים ומאיצים, ונגמרים בבהילות"
         case .classic: return "צפצוף של שעון דיגיטלי, הולך ומתחזק"
@@ -75,6 +79,8 @@ enum AlarmSound: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
+        case .anthem: return "music.note"
+        case .pulse: return "metronome.fill"
         case .deep: return "waveform.path"
         case .rise: return "sunrise.fill"
         case .classic: return "alarm.fill"
@@ -111,7 +117,7 @@ struct AppSettings: Codable, Equatable {
     var alarmSoundRaw: String?
 
     var sound: AlarmSound {
-        get { alarmSoundRaw.flatMap(AlarmSound.init(rawValue:)) ?? .deep }
+        get { alarmSoundRaw.flatMap(AlarmSound.init(rawValue:)) ?? .anthem }
         set { alarmSoundRaw = newValue.rawValue }
     }
 
@@ -132,7 +138,7 @@ struct AppSettings: Codable, Equatable {
         if !defaults.bool(forKey: migrated) {
             value.model = ModelOption.full.rawValue
             // ... and to the low tone that wakes deep sleepers best.
-            value.sound = .deep
+            value.sound = .anthem
             // ... and a denser, longer system alarm chain: it is the only thing that still rings
             // when the app was swiped away.
             value.repeatMinutes = min(value.repeatMinutes, 2)

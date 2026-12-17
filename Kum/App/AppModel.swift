@@ -116,14 +116,15 @@ final class AppModel: ObservableObject {
         }
         callKind = kind
         let name = settings.displayName
-        WakeCall.shared.ring(callerName: kind == .check ? "קום · בדיקת פתע, \(name)" : "קום · \(name), הגיע הזמן לקום")
+        WakeCall.shared.ring(callerName: kind == .check ? "קום · בדיקת פתע, \(name)" : "קום · \(name), הגיע הזמן לקום",
+                             ringtone: settings.sound.fileName)
     }
 
     /// iOS refused the call: ring the system alarm right away instead.
     private func callRefused() {
         DiagLog.add("ERROR call refused, system alarm now")
         let title = wakeTitle
-        Task { _ = try? await scheduler.schedule(at: [Date().addingTimeInterval(3)], title: title, sound: nil) }
+        Task { _ = try? await scheduler.schedule(at: [Date().addingTimeInterval(3)], title: title, sound: settings.sound.fileName) }
     }
 
     private func callEnded(answered: Bool, byApp: Bool) {
@@ -356,7 +357,7 @@ final class AppModel: ObservableObject {
         let times = ChainPlanner.times(start: wakeTime, everyMinutes: settings.repeatMinutes, forMinutes: settings.chainMinutes)
         do {
             // The new chain first: if it fails, the old one still stands.
-            let ids = try await scheduler.schedule(at: times, title: wakeTitle, sound: nil)
+            let ids = try await scheduler.schedule(at: times, title: wakeTitle, sound: settings.sound.fileName)
             if let old = plan { scheduler.cancel(old.chainIDs + old.checkIDs) }
             var p = WakePlan(wakeTime: wakeTime, planText: planText, leaveTime: leaveTime, intensity: intensity)
             p.chainIDs = ids
@@ -468,7 +469,7 @@ final class AppModel: ObservableObject {
                 let times = ChainPlanner.times(start: due, everyMinutes: settings.repeatMinutes, forMinutes: 20)
                 let title = "\(settings.displayName), בדיקת פתע! אתה ער?"
                 Task {
-                    let ids = (try? await scheduler.schedule(at: times, title: title, sound: nil)) ?? []
+                    let ids = (try? await scheduler.schedule(at: times, title: title, sound: settings.sound.fileName)) ?? []
                     if var current = plan, current.phase == .verified {
                         current.checkIDs = ids
                         setPlan(current)
@@ -561,7 +562,7 @@ final class AppModel: ObservableObject {
                                        forMinutes: Int(end.timeIntervalSince(start) / 60))
         let title = isCheck ? "\(settings.displayName), בדיקת פתע! אתה ער?" : wakeTitle
         // New alarms first, then cancel the old ones: there is never a moment without a safety net.
-        let ids = (try? await scheduler.schedule(at: times, title: title, sound: nil)) ?? []
+        let ids = (try? await scheduler.schedule(at: times, title: title, sound: settings.sound.fileName)) ?? []
         guard !ids.isEmpty else {
             DiagLog.add("ERROR could not move the backup alarms; keeping the old ones")
             return

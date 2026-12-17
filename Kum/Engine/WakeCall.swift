@@ -44,8 +44,13 @@ final class WakeCall: NSObject, CXProviderDelegate {
     }
 
     /// Rings now. Unanswered, it stops after `timeout` seconds and reports a missed call.
-    func ring(callerName: String, timeout: TimeInterval = 45) {
+    func ring(callerName: String, ringtone: String? = nil, timeout: TimeInterval = 45) {
         guard currentCall == nil else { return }
+        if let ringtone {
+            let config = provider.configuration
+            config.ringtoneSound = ringtone
+            provider.configuration = config
+        }
         let id = UUID()
         currentCall = id
         answered = false

@@ -195,7 +195,7 @@ struct SetupSheet: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.text)
                 .labelStyle(TintedIconLabel())
-            HStack(spacing: Theme.Space.s) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.Space.s), count: 3), spacing: Theme.Space.s) {
                 ForEach(AlarmSound.allCases) { option in
                     ChoiceTile(icon: option.icon, title: option.title, selected: sound == option) {
                         sound = option
