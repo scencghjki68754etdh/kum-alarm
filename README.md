@@ -14,7 +14,7 @@ then checks again a few minutes later that you did not go back to bed.
   When you go quiet the app nudges the model to push harder.
 - **Night mode:** the app keeps itself alive overnight with silent audio (mixable), so in the morning
   it can start talking without a tap. The alarm chain is the safety net when iOS stops it anyway.
-- **Surprise check:** 8-12 minutes after you pass, another alarm chain and a short check conversation.
+- **Surprise check:** 12-18 minutes after you pass, another alarm chain and a short check conversation.
 - **Offline fallback:** no key or no connection - the phone's Hebrew voice keeps nagging and three
   sums on screen prove you are awake.
 - **Loud:** media volume is raised during a real wake-up (hidden system volume view).

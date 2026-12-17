@@ -102,8 +102,8 @@ struct AppSettings: Codable, Equatable {
     var voice: String = VoiceOption.cedar.rawValue
     var model: String = ModelOption.full.rawValue
     var intensity: Intensity = .nudnik
-    var repeatMinutes: Int = 3
-    var chainMinutes: Int = 30
+    var repeatMinutes: Int = 2
+    var chainMinutes: Int = 45
     var surpriseCheck: Bool = true
     var nightMode: Bool = true
     var onboarded: Bool = false
@@ -133,6 +133,10 @@ struct AppSettings: Codable, Equatable {
             value.model = ModelOption.full.rawValue
             // ... and to the low tone that wakes deep sleepers best.
             value.sound = .deep
+            // ... and a denser, longer system alarm chain: it is the only thing that still rings
+            // when the app was swiped away.
+            value.repeatMinutes = min(value.repeatMinutes, 2)
+            value.chainMinutes = max(value.chainMinutes, 45)
             defaults.set(true, forKey: migrated)
             value.save(to: defaults)
         }
