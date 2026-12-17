@@ -52,7 +52,8 @@ struct SetupSheet: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .safeAreaInset(edge: .bottom) {
-                PrimaryButton(title: "לילה טוב · הפעל השכמה ל-\(HebrewTime.clock(wakeDate))", icon: "moon.fill", isLoading: saving) {
+                PrimaryButton(title: saving ? "מקליט את הצלצולים המדברים…" : "לילה טוב · הפעל השכמה ל-\(HebrewTime.clock(wakeDate))",
+                              icon: "moon.fill", isLoading: saving) {
                     Task { await save() }
                 }
                 .padding(.horizontal, Theme.Space.l)

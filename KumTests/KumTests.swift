@@ -243,6 +243,27 @@ final class ProgressTests: XCTestCase {
     }
 }
 
+final class VoiceAlarmTests: XCTestCase {
+    func testMessagesNameHimAndEscalate() {
+        let wake = Calendar.current.date(bySettingHour: 7, minute: 30, second: 0, of: Date())!
+        let t = VoiceAlarmMaker.texts(name: "ישראל", wake: wake, planText: "פגישה ב-9:30", leaveTime: nil)
+        XCTAssertEqual(t.count, 3)
+        XCTAssertTrue(t.allSatisfy { $0.contains("ישראל") })
+        XCTAssertTrue(t[0].contains("7 וחצי"))
+        XCTAssertTrue(t[0].contains("פגישה ב-9:30"))
+    }
+
+    func testMixFitsTheAlarmLimit() {
+        let voice = [Float](repeating: 0.3, count: 24_000 * 12)      // 12 s of speech
+        let music = [Float](repeating: 0.1, count: 44_100 * 30)
+        let out = VoiceAlarmMaker.mix(voice: voice, music: music)
+        XCTAssertLessThanOrEqual(Double(out.count) / 44_100, VoiceAlarmMaker.maxSeconds + 0.01)
+        XCTAssertLessThanOrEqual(out.map(abs).max() ?? 0, 0.971)
+        let wav = PCM.wav(samples: [0, 0.5, -0.5], sampleRate: 44_100)
+        XCTAssertEqual(wav.count, 44 + 6)
+    }
+}
+
 final class ReactionTests: XCTestCase {
     func testReactionRule() {
         XCTAssertTrue(ReactionRule.passed([420, 510, 380]))

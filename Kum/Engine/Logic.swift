@@ -26,6 +26,8 @@ struct WakePlan: Codable, Equatable {
     var checkDueAt: Date?
     var armedAt: Date?
     var lastReport: WakeReport?
+    /// The talking alarm files made in the evening (in Library/Sounds), mildest first.
+    var voiceFiles: [String]?
 
     private static let key = "kum.plan.v1"
 

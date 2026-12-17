@@ -355,18 +355,29 @@ final class AppModel: ObservableObject {
         }
         refreshPermissions()
         let times = ChainPlanner.times(start: wakeTime, everyMinutes: settings.repeatMinutes, forMinutes: settings.chainMinutes)
+        // The talking alarms: made now, played by the system on the lock screen tomorrow.
+        var voiceFiles: [String] = []
+        if let key = Keychain.readKey() {
+            voiceFiles = await VoiceAlarmMaker.make(apiKey: key, voice: settings.voice, name: settings.displayName,
+                                                    wake: wakeTime, planText: planText, leaveTime: leaveTime,
+                                                    musicFile: settings.sound.fileName)
+        }
         do {
             // The new chain first: if it fails, the old one still stands.
-            let ids = try await scheduler.schedule(at: times, title: wakeTitle, sound: settings.sound.fileName)
+            let ids = try await scheduler.schedule(at: times, title: wakeTitle, sound: settings.sound.fileName,
+                                                   voiceFiles: voiceFiles)
             if let old = plan { scheduler.cancel(old.chainIDs + old.checkIDs) }
             var p = WakePlan(wakeTime: wakeTime, planText: planText, leaveTime: leaveTime, intensity: intensity)
             p.chainIDs = ids
             p.armedAt = Date()
+            p.voiceFiles = voiceFiles
             setPlan(p)
             if settings.nightMode { startNight() }
             scheduleWakeTimer()
             scheduleBedtimeReminder(wake: wakeTime)
-            show("ההשכמה נקבעה ל-\(HebrewTime.clock(wakeTime)). לילה טוב, \(settings.displayName)!", .success)
+            show(voiceFiles.isEmpty
+                 ? "ההשכמה נקבעה ל-\(HebrewTime.clock(wakeTime)). לילה טוב, \(settings.displayName)!"
+                 : "ההשכמה נקבעה ל-\(HebrewTime.clock(wakeTime)), עם צלצולים מדברים. לילה טוב, \(settings.displayName)!", .success)
             return true
         } catch {
             DiagLog.add("ERROR arm failed: \(error.localizedDescription)")
@@ -562,7 +573,10 @@ final class AppModel: ObservableObject {
                                        forMinutes: Int(end.timeIntervalSince(start) / 60))
         let title = isCheck ? "\(settings.displayName), בדיקת פתע! אתה ער?" : wakeTitle
         // New alarms first, then cancel the old ones: there is never a moment without a safety net.
-        let ids = (try? await scheduler.schedule(at: times, title: title, sound: settings.sound.fileName)) ?? []
+        // Already past the first alarm: the more urgent talking messages.
+        let voices = isCheck ? [] : Array((p.voiceFiles ?? []).dropFirst())
+        let ids = (try? await scheduler.schedule(at: times, title: title, sound: settings.sound.fileName,
+                                                 voiceFiles: voices)) ?? []
         guard !ids.isEmpty else {
             DiagLog.add("ERROR could not move the backup alarms; keeping the old ones")
             return
