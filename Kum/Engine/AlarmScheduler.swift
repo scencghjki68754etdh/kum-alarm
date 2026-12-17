@@ -28,7 +28,7 @@ final class AlarmScheduler {
             let state = try await manager.requestAuthorization()
             return state == .authorized
         } catch {
-            kumLog.error("alarm authorization failed: \(error.localizedDescription, privacy: .public)")
+            DiagLog.add("ERROR alarm authorization failed: \(error.localizedDescription)")
             return false
         }
     }
@@ -48,7 +48,7 @@ final class AlarmScheduler {
             cancel(ids)
             throw error
         }
-        kumLog.info("scheduled \(ids.count) alarms")
+        DiagLog.add("scheduled \(ids.count) alarms")
         return ids
     }
 

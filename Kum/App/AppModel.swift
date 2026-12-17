@@ -58,8 +58,28 @@ final class AppModel: ObservableObject {
             return
         }
         wireCalls()
+        observeLock()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        DiagLog.add("app launched v\(version) plan=\(plan?.phase.rawValue ?? "none") wake=\(plan.map { HebrewTime.clock($0.wakeTime) } ?? "-") night=\(settings.nightMode)")
         if let plan, plan.phase != .done, settings.nightMode { startNight() }
         scheduleWakeTimer()
+    }
+
+    /// Lock and unlock, to see in the log whether the app stays alive behind the lock screen.
+    private func observeLock() {
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { _ in
+            DiagLog.add("screen locked")
+        }
+        nc.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { _ in
+            DiagLog.add("screen unlocked")
+        }
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            DiagLog.add("app in background")
+        }
+        nc.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            DiagLog.add("app terminating")
+        }
     }
 
     // MARK: Wake call (lock screen)
@@ -101,7 +121,7 @@ final class AppModel: ObservableObject {
 
     /// iOS refused the call: ring the system alarm right away instead.
     private func callRefused() {
-        kumLog.error("call refused, system alarm now")
+        DiagLog.add("ERROR call refused, system alarm now")
         let title = wakeTitle
         Task { _ = try? await scheduler.schedule(at: [Date().addingTimeInterval(3)], title: title, sound: nil) }
     }
@@ -111,7 +131,7 @@ final class AppModel: ObservableObject {
         nextRingNotBefore = Date().addingTimeInterval(12)
         if answered, let session = activeSession, !session.verified {
             // He hung up before he proved anything: the call comes back.
-            kumLog.notice("hung up before passing: calling again")
+            DiagLog.add("hung up before passing: calling again")
             stopBackupKeeper()
             activeSession?.end()
             activeSession = nil
@@ -348,7 +368,7 @@ final class AppModel: ObservableObject {
             show("ההשכמה נקבעה ל-\(HebrewTime.clock(wakeTime)). לילה טוב, \(settings.displayName)!", .success)
             return true
         } catch {
-            kumLog.error("arm failed: \(error.localizedDescription, privacy: .public)")
+            DiagLog.add("ERROR arm failed: \(error.localizedDescription)")
             show("לא הצלחתי לקבוע את השעון. נסה שוב.", .error)
             return false
         }
@@ -382,7 +402,7 @@ final class AppModel: ObservableObject {
         guard let kind = due else { return }
         if isActive {
             WakeCall.shared.end()
-            kumLog.notice("starting \(kind.rawValue, privacy: .public) on screen (\(reason, privacy: .public))")
+            DiagLog.add("starting \(kind.rawValue) on screen (\(reason))")
             startSession(kind)
         } else if Date().timeIntervalSince(lastAlarmStop) < 6 {
             // The alarm was just stopped and the app is opening: wait for it.
@@ -391,7 +411,7 @@ final class AppModel: ObservableObject {
                 evaluate(reason: "after alarm stop")
             }
         } else {
-            kumLog.notice("ringing \(kind.rawValue, privacy: .public) call (\(reason, privacy: .public))")
+            DiagLog.add("ringing \(kind.rawValue) call (\(reason))")
             ringCall(kind)
         }
     }
@@ -505,6 +525,7 @@ final class AppModel: ObservableObject {
         case .done: target = nil
         }
         guard let target, target.addingTimeInterval(-8) > Date() else { return }
+        DiagLog.add("wake timer set for \(HebrewTime.clock(target))")
         let timer = Timer(fire: target.addingTimeInterval(-8), interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.wakeTimerFired(target: target) }
         }
@@ -514,7 +535,7 @@ final class AppModel: ObservableObject {
     }
 
     private func wakeTimerFired(target: Date) {
-        kumLog.notice("wake timer fired")
+        DiagLog.add("wake timer fired")
         Task {
             await pushBackupAhead()
             let wait = max(0, target.timeIntervalSinceNow)
@@ -542,7 +563,7 @@ final class AppModel: ObservableObject {
         // New alarms first, then cancel the old ones: there is never a moment without a safety net.
         let ids = (try? await scheduler.schedule(at: times, title: title, sound: nil)) ?? []
         guard !ids.isEmpty else {
-            kumLog.error("could not move the backup alarms; keeping the old ones")
+            DiagLog.add("ERROR could not move the backup alarms; keeping the old ones")
             return
         }
         guard var current = plan, current.phase == p.phase else {
@@ -552,7 +573,7 @@ final class AppModel: ObservableObject {
         scheduler.cancel(isCheck ? current.checkIDs : current.chainIDs)
         if isCheck { current.checkIDs = ids } else { current.chainIDs = ids }
         setPlan(current)
-        kumLog.notice("backup alarms moved ahead: \(ids.count)")
+        DiagLog.add("backup alarms moved ahead: \(ids.count)")
     }
 
     private func startBackupKeeper() {
@@ -575,6 +596,8 @@ final class AppModel: ObservableObject {
 
     // MARK: Night
 
+    private var nightTicks = 0
+
     private func startNight() {
         guard !isQA else { return }
         night.start()
@@ -582,6 +605,11 @@ final class AppModel: ObservableObject {
         nightTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.nightTicks += 1
+                if self.nightTicks % 6 == 0 {
+                    // A sign of life every minute: proves the app is awake behind the lock screen.
+                    DiagLog.add("alive (night) locked=\(!UIApplication.shared.isProtectedDataAvailable) audio=\(self.night.isRunning)")
+                }
                 self.night.resumeIfNeeded()
                 self.evaluate(reason: "night tick")
             }
@@ -597,6 +625,7 @@ final class AppModel: ObservableObject {
     // MARK: Scene
 
     func scenePhaseChanged(_ phase: ScenePhase) {
+        DiagLog.add("scene \(phase == .active ? "active" : phase == .inactive ? "inactive" : "background")")
         isActive = phase == .active
         guard phase == .active, !isQA else { return }
         refreshPermissions()

@@ -110,7 +110,7 @@ final class WakeSession: ObservableObject, Identifiable {
 
     func start(alarmSound: AlarmSound? = nil) {
         self.alarmSound = alarmSound
-        kumLog.notice("session start kind=\(self.kind.rawValue, privacy: .public) background=\(self.background)")
+        DiagLog.add("session start kind=\(self.kind.rawValue) background=\(self.background)")
         observeAudioSession()
         motionSensor.start()
         if viaCall {
@@ -162,7 +162,7 @@ final class WakeSession: ObservableObject, Identifiable {
     /// The call's audio is on: start the engine without activating the session ourselves.
     func callAudioActivated() {
         guard viaCall, !shutDown, !audioReady else { return }
-        kumLog.notice("call audio active")
+        DiagLog.add("call audio active")
         startAudio(activate: false)
     }
 
@@ -172,7 +172,7 @@ final class WakeSession: ObservableObject, Identifiable {
         let passed = ReactionRule.passed(ms)
         progress.reactionMs = ReactionRule.median(ms)
         if passed { progress.reactionOK = true }
-        kumLog.notice("reaction median=\(self.progress.reactionMs ?? -1) passed=\(passed)")
+        DiagLog.add("reaction median=\(self.progress.reactionMs ?? -1) passed=\(passed)")
         let text = "[מערכת: בדיקת תגובה על המסך: חציון \(progress.reactionMs ?? 0) מילישניות, " +
             (passed ? "עבר. שלב החשיבה הושלם." : "נכשל, הוא עדיין איטי. תגיד לו ותמשיך.") + "]"
         client?.send(RealtimeMessages.systemNote(text))
@@ -227,12 +227,12 @@ final class WakeSession: ObservableObject, Identifiable {
             try AudioIO.configureSession(background: viaCall ? false : background, wantMic: wantMic, activate: activate)
             try audio.start(withMic: wantMic)
         } catch {
-            kumLog.error("audio with mic failed: \(error.localizedDescription, privacy: .public)")
+            DiagLog.add("ERROR audio with mic failed: \(error.localizedDescription)")
             do {
                 try AudioIO.configureSession(background: background, wantMic: false)
                 try audio.start(withMic: false)
             } catch {
-                kumLog.error("audio speak-only failed: \(error.localizedDescription, privacy: .public)")
+                DiagLog.add("ERROR audio speak-only failed: \(error.localizedDescription)")
             }
         }
         micActive = audio.micRunning
@@ -301,7 +301,7 @@ final class WakeSession: ObservableObject, Identifiable {
         case .began:
             interruptedAt = Date()
             audio.interruptPlayback()
-            kumLog.notice("audio interrupted")
+            DiagLog.add("audio interrupted")
         case .ended:
             interruptedAt = nil
             audio.resumeIfNeeded()
@@ -331,7 +331,7 @@ final class WakeSession: ObservableObject, Identifiable {
 
     private func sendSessionUpdate() {
         context.now = Date()
-        kumLog.notice("session.update level=\(self.configLevel) voice=\(self.voice, privacy: .public)")
+        DiagLog.add("session.update level=\(self.configLevel) voice=\(self.voice)")
         client?.send(RealtimeMessages.sessionUpdate(instructions: Prompts.instructions(context),
                                                     voice: voice,
                                                     level: configLevel,
@@ -342,7 +342,7 @@ final class WakeSession: ObservableObject, Identifiable {
     /// so the voice and the instructions still apply (the voice cannot change mid-session).
     private func restartWithFewerSettings() {
         configLevel += 1
-        kumLog.notice("restart with config level \(self.configLevel)")
+        DiagLog.add("restart with config level \(self.configLevel)")
         client?.disconnect()
         client = nil
         sessionReady = false
@@ -392,7 +392,7 @@ final class WakeSession: ObservableObject, Identifiable {
         guard !shutDown else { return }
         switch event {
         case .audioDelta, .transcriptDelta: break
-        default: kumLog.notice("rt \(event.logName, privacy: .public)")
+        default: DiagLog.add("rt \(event.logName)")
         }
         switch event {
         case .sessionCreated:
@@ -468,13 +468,13 @@ final class WakeSession: ObservableObject, Identifiable {
             if analysis.clear { answers += 1 }
             progress.clearAnswers = answers
             progress.lastLatency = analysis.latency
-            kumLog.notice("answer clear=\(analysis.clear) dur=\(duration) level=\(analysis.level) latency=\(analysis.latency ?? -1)")
+            DiagLog.add("answer clear=\(analysis.clear) dur=\(duration) level=\(analysis.level) latency=\(analysis.latency ?? -1)")
             speechStartMs = nil
             lastActivity = Date()
             if !verified && answers >= requiredAnswers + 2
                 && Date().timeIntervalSince(startedAt) >= WakeGuard.requirement(for: kind).seconds + 60 {
                 // Plenty of clear answers and the model still has not released him: the app does.
-                kumLog.notice("app releases after \(self.answers) clear answers")
+                DiagLog.add("app releases after \(self.answers) clear answers")
                 client?.send(RealtimeMessages.systemNote("[מערכת: האפליקציה אישרה שהוא ער. תגיד בוקר טוב במשפט אחד, תזכיר את הדבר הכי חשוב היום, ותסיים.]"))
                 requestResponseWhenFree()
                 markVerified()
@@ -527,7 +527,7 @@ final class WakeSession: ObservableObject, Identifiable {
             let json = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any] ?? [:]
             if json["thinking_ok"] as? Bool == true { progress.thinkingOK = true }
             if json["standing_ok"] as? Bool == true { progress.standingOK = true }
-            kumLog.notice("progress thinking=\(self.progress.thinkingOK) standing=\(self.progress.standingOK)")
+            DiagLog.add("progress thinking=\(self.progress.thinkingOK) standing=\(self.progress.standingOK)")
             client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: true, message: "נרשם. תמשיך."))
             toolFollowUp = true
             return
@@ -539,7 +539,7 @@ final class WakeSession: ObservableObject, Identifiable {
         }
         let elapsed = Date().timeIntervalSince(startedAt)
         let result = WakeGuard.evaluate(kind: kind, answers: answers, elapsed: elapsed)
-        kumLog.notice("confirm_awake answers=\(self.answers) elapsed=\(Int(elapsed)) accepted=\(result.accepted)")
+        DiagLog.add("confirm_awake answers=\(self.answers) elapsed=\(Int(elapsed)) accepted=\(result.accepted)")
         client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: result.accepted, message: result.message))
         requestResponseWhenFree()
         if result.accepted { markVerified() }
@@ -568,7 +568,7 @@ final class WakeSession: ObservableObject, Identifiable {
     }
 
     private func handleServerError(message: String, code: String?, param: String?) {
-        kumLog.error("realtime error code=\(code ?? "-", privacy: .public) param=\(param ?? "-", privacy: .public) \(message, privacy: .public)")
+        DiagLog.add("ERROR realtime code=" + (code ?? "-") + " param=" + (param ?? "-") + " " + message)
         let lower = message.lowercased()
         let aboutSettings = (param ?? "").hasPrefix("session") || lower.contains("session") || lower.contains("transcri")
         if !configConfirmed && aboutSettings && configLevel < 3 {
@@ -691,7 +691,7 @@ final class WakeSession: ObservableObject, Identifiable {
     // MARK: Offline fallback
 
     private func goOffline(_ message: String) {
-        kumLog.notice("offline: \(message, privacy: .public)")
+        DiagLog.add("offline: \(message)")
         notice = message
         status = .offline
         client?.disconnect()

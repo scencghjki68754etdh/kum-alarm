@@ -217,7 +217,7 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
               let data = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: data, encoding: .utf8) else { return }
         task.send(.string(text)) { error in
-            if let error { kumLog.error("realtime send failed: \(error.localizedDescription, privacy: .public)") }
+            if let error { DiagLog.add("ERROR realtime send failed: \(error.localizedDescription)") }
         }
     }
 
@@ -254,7 +254,7 @@ final class RealtimeClient: NSObject, URLSessionWebSocketDelegate {
         guard !closed else { return }
         closed = true
         let status = (task?.response as? HTTPURLResponse)?.statusCode
-        kumLog.error("realtime closed: \(reason, privacy: .public) http=\(status ?? 0)")
+        DiagLog.add("ERROR realtime closed: \(reason) http=\(status ?? 0)")
         DispatchQueue.main.async { self.onClose?(reason, status) }
     }
 

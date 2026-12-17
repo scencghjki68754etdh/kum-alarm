@@ -61,18 +61,18 @@ final class WakeCall: NSObject, CXProviderDelegate {
         provider.reportNewIncomingCall(with: id, update: update) { [weak self] error in
             guard let self else { return }
             if let error {
-                kumLog.error("incoming call refused: \(error.localizedDescription, privacy: .public)")
+                DiagLog.add("ERROR incoming call refused: \(error.localizedDescription)")
                 DispatchQueue.main.async {
                     self.currentCall = nil
                     self.onRefused?()
                 }
             } else {
-                kumLog.notice("wake call ringing")
+                DiagLog.add("wake call ringing")
             }
         }
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.currentCall == id, !self.answered else { return }
-            kumLog.notice("wake call not answered")
+            DiagLog.add("wake call not answered")
             self.provider.reportCall(with: id, endedAt: Date(), reason: .unanswered)
             self.currentCall = nil
             self.onEnd?(false, false)
@@ -86,7 +86,7 @@ final class WakeCall: NSObject, CXProviderDelegate {
         guard let id = currentCall else { return }
         endingByApp = true
         controller.request(CXTransaction(action: CXEndCallAction(call: id))) { error in
-            if let error { kumLog.error("end call failed: \(error.localizedDescription, privacy: .public)") }
+            if let error { DiagLog.add("ERROR end call failed: \(error.localizedDescription)") }
         }
     }
 
@@ -108,7 +108,7 @@ final class WakeCall: NSObject, CXProviderDelegate {
         // CallKit activates the session itself; it must already have the right category.
         try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
         action.fulfill()
-        kumLog.notice("wake call answered")
+        DiagLog.add("wake call answered")
         onAnswer?()
     }
 
@@ -120,7 +120,7 @@ final class WakeCall: NSObject, CXProviderDelegate {
         answered = false
         endingByApp = false
         action.fulfill()
-        kumLog.notice("wake call ended answered=\(wasAnswered) byApp=\(byApp)")
+        DiagLog.add("wake call ended answered=\(wasAnswered) byApp=\(byApp)")
         onEnd?(wasAnswered, byApp)
     }
 

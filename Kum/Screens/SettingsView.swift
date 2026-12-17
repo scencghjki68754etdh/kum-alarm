@@ -72,6 +72,18 @@ struct SettingsView: View {
                     Text("על השינה")
                 }
 
+                Section {
+                    NavigationLink {
+                        DiagView()
+                    } label: {
+                        Label("יומן אבחון", systemImage: "list.bullet.rectangle")
+                    }
+                } header: {
+                    Text("אבחון")
+                } footer: {
+                    Text("כל שלב של הלילה וההשכמה, עם שעה מדויקת. אם משהו לא עבד, תעתיק ותשלח.")
+                }
+
                 Section("האפליקציה") {
                     LabeledContent("גרסה", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-")
                     if let expiry = model.expiry {
@@ -167,6 +179,41 @@ struct KeySection: View {
         } footer: {
             Text("המפתח נשמר במחזיק המפתחות המוצפן של האייפון. הוא נשלח רק לשירות הבינה המלאכותית עצמו, בזמן שיחה.")
         }
+    }
+}
+
+/// Shows the diagnostic log and copies it.
+struct DiagView: View {
+    @State private var text = ""
+    @State private var copied = false
+
+    var body: some View {
+        ScrollView {
+            Text(text.isEmpty ? "היומן ריק" : text)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Theme.text)
+                .environment(\.layoutDirection, .leftToRight)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding()
+        }
+        .background(Theme.bg)
+        .navigationTitle("יומן אבחון")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(copied ? "הועתק ✓" : "העתק יומן") {
+                    UIPasteboard.general.string = String(text.suffix(60_000))
+                    copied = true
+                }
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Button("נקה", role: .destructive) {
+                    DiagLog.clear()
+                    text = ""
+                }
+            }
+        }
+        .onAppear { text = DiagLog.read() }
     }
 }
 

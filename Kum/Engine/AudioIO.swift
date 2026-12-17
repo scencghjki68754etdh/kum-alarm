@@ -131,7 +131,7 @@ final class AudioIO {
             player.play()
             fxPlayer.play()
         } catch {
-            kumLog.error("engine resume failed: \(error.localizedDescription, privacy: .public)")
+            DiagLog.add("ERROR engine resume failed: \(error.localizedDescription)")
         }
     }
 
@@ -170,7 +170,7 @@ final class AudioIO {
               let audioFile = try? AVAudioFile(forReading: url),
               let buffer = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat,
                                             frameCapacity: AVAudioFrameCount(audioFile.length)) else {
-            kumLog.error("missing sound \(file, privacy: .public)")
+            DiagLog.add("ERROR missing sound \(file)")
             return nil
         }
         do { try audioFile.read(into: buffer) } catch { return nil }
@@ -306,9 +306,9 @@ final class NightKeeper {
             p.play()
             player = p
             isRunning = true
-            kumLog.info("night keeper started")
+            DiagLog.add("night keeper started")
         } catch {
-            kumLog.error("night keeper failed: \(error.localizedDescription, privacy: .public)")
+            DiagLog.add("ERROR night keeper failed: \(error.localizedDescription)")
         }
     }
 
