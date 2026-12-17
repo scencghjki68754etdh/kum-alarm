@@ -6,6 +6,7 @@ struct WakeView: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var session: WakeSession
     @FocusState private var mathFocused: Bool
+    @State private var closeIn = 0
 
     init(session: WakeSession) {
         self.session = session
@@ -260,10 +261,23 @@ struct WakeView: View {
                         .lineLimit(3)
                 }
             }
-            PrimaryButton(title: "יאללה, יום טוב", icon: "checkmark") { model.closeSession() }
-                .padding(.top, Theme.Space.xs)
+            PrimaryButton(title: closeIn > 0 ? "יאללה, יום טוב (\(closeIn))" : "יאללה, יום טוב", icon: "checkmark") {
+                model.closeSession()
+            }
+            .padding(.top, Theme.Space.xs)
         }
         .transition(.opacity.combined(with: .move(edge: .bottom)))
+        .task {
+            // The screen closes by itself: no nagging after he passed.
+            guard !model.isQA else { return }
+            closeIn = 15
+            while closeIn > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                closeIn -= 1
+            }
+            model.closeSession()
+        }
     }
 
     private var goodSubtitle: String {

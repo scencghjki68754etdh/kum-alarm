@@ -8,6 +8,7 @@ enum RealtimeEvent: Equatable {
     case transcriptDelta(String)
     case transcriptDone(String)
     case userTranscript(String)
+    case userTranscriptDelta(String)
     case speechStarted(itemID: String?, audioStartMs: Int?)
     case speechStopped(audioEndMs: Int?)
     case functionCall(name: String, callID: String, arguments: String)
@@ -40,6 +41,8 @@ enum RealtimeParser {
             return .transcriptDone(json["transcript"] as? String ?? "")
         case "conversation.item.input_audio_transcription.completed":
             return .userTranscript(json["transcript"] as? String ?? "")
+        case "conversation.item.input_audio_transcription.delta":
+            return .userTranscriptDelta(json["delta"] as? String ?? "")
         case "input_audio_buffer.speech_started":
             return .speechStarted(itemID: json["item_id"] as? String, audioStartMs: json["audio_start_ms"] as? Int)
         case "input_audio_buffer.speech_stopped":
@@ -73,6 +76,7 @@ extension RealtimeEvent {
         case .transcriptDelta: return "transcript.delta"
         case .transcriptDone: return "transcript.done"
         case .userTranscript: return "user.transcript"
+        case .userTranscriptDelta: return "user.transcript.delta"
         case .speechStarted: return "speech.started"
         case .speechStopped: return "speech.stopped"
         case .functionCall(let name, _, _): return "function.\(name)"

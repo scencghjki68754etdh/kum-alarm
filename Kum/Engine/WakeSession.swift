@@ -66,6 +66,7 @@ final class WakeSession: ObservableObject, Identifiable {
     private var speechStartedAt: Date?
     private var answerLatency: Double?
     private var levelSum: Float = 0
+    private var liveUserText = ""
     private var levelCount = 0
     private var introUntil = Date.distantPast
     private var micOpen = false
@@ -315,12 +316,19 @@ final class WakeSession: ObservableObject, Identifiable {
         case .userTranscript(let text):
             let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !clean.isEmpty { userLine = clean }
+            liveUserText = ""
+        case .userTranscriptDelta(let delta):
+            // His words appear while he speaks.
+            liveUserText += delta
+            let clean = liveUserText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { userLine = clean }
         case .speechStarted(_, let startMs):
             userSpeaking = true
             speechStartMs = startMs
             speechStartedAt = Date()
             levelSum = 0
             levelCount = 0
+            liveUserText = ""
             if audio.isSpeaking {
                 answerLatency = 0          // he cut in: quick
             } else if let quiet = voiceQuietSince {
@@ -348,13 +356,25 @@ final class WakeSession: ObservableObject, Identifiable {
             kumLog.notice("answer clear=\(analysis.clear) dur=\(duration) level=\(analysis.level) latency=\(analysis.latency ?? -1)")
             speechStartMs = nil
             lastActivity = Date()
-            if !verified {
+            if !verified && answers >= requiredAnswers + 2
+                && Date().timeIntervalSince(startedAt) >= WakeGuard.requirement(for: kind).seconds + 60 {
+                // Plenty of clear answers and the model still has not released him: the app does.
+                kumLog.notice("app releases after \(self.answers) clear answers")
+                client?.send(RealtimeMessages.systemNote("[מערכת: האפליקציה אישרה שהוא ער. תגיד בוקר טוב במשפט אחד, תזכיר את הדבר הכי חשוב היום, ותסיים.]"))
+                requestResponse()
+                markVerified()
+            } else if !verified {
                 client?.send(RealtimeMessages.systemNote(analysis.note(clearCount: answers, required: requiredAnswers)))
                 // With the full settings the server waits for us; with the minimal ones it answers by itself.
                 if configLevel < 2 { requestResponse() }
             }
         case .functionCall(let name, let callID, _):
-            handleTool(name: name, callID: callID)
+            if verified {
+                // Already released: close the call without another round of talk.
+                client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: true, message: "כבר אושר. אל תגיד יותר כלום."))
+            } else {
+                handleTool(name: name, callID: callID)
+            }
         case .responseCreated:
             responseActive = true
             responseStartedAt = Date()

@@ -144,8 +144,12 @@ struct VoiceAnalysis: Equatable {
         parts.append("משך \(String(format: "%.1f", duration)) שניות" + (long ? "" : " (קצר מדי)"))
         parts.append("עוצמה " + loudnessText)
         let verdict = clear ? "התשובה נספרה כברורה" : "התשובה לא נספרה"
-        return "[מערכת: ניתוח הקול של התשובה: " + parts.joined(separator: ", ") + ". " + verdict
-            + ". תשובות ברורות עד עכשיו: \(clearCount) מתוך \(required). תקשיב גם לטון שלו ותענה לו עכשיו.]"
+        var text = "[מערכת: ניתוח הקול של התשובה: " + parts.joined(separator: ", ") + ". " + verdict
+            + ". תשובות ברורות עד עכשיו: \(clearCount) מתוך \(required). תקשיב גם לטון שלו ותענה לו עכשיו."
+        if clearCount >= required {
+            text += " הוא כבר עמד בכל המדידות. אם התשובות שלו הגיוניות והוא נשמע ער, תקרא עכשיו לכלי confirm_awake, בלי לחפור עוד."
+        }
+        return text + "]"
     }
 }
 

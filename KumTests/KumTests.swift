@@ -181,6 +181,11 @@ final class VoiceAnalysisTests: XCTestCase {
         XCTAssertFalse(VoiceAnalysis(latency: 9, duration: 2, level: 0.3).clear)        // long pause first
         XCTAssertTrue(VoiceAnalysis(latency: nil, duration: 1, level: 0.1).clear)       // unknown latency is not held against him
         XCTAssertTrue(VoiceAnalysis(latency: 9, duration: 2, level: 0.3).note(clearCount: 0, required: 3).contains("לא נספרה"))
+        // Once he has met the numbers the model is told to release him, not to keep nagging.
+        XCTAssertTrue(VoiceAnalysis(latency: 1, duration: 2, level: 0.3).note(clearCount: 3, required: 3).contains("confirm_awake"))
+        XCTAssertFalse(VoiceAnalysis(latency: 1, duration: 2, level: 0.3).note(clearCount: 2, required: 3).contains("confirm_awake"))
+        XCTAssertEqual(RealtimeParser.parse("{\"type\":\"conversation.item.input_audio_transcription.delta\",\"delta\":\"קמ\"}"),
+                       .userTranscriptDelta("קמ"))
     }
 
     func testKickoffNamesHimAndSetsTheTone() {
