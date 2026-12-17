@@ -57,7 +57,7 @@ final class WakeSession: ObservableObject, Identifiable {
     private var nudgeCount = 0
     private var reconnects = 0
     private var interruptedAt: Date?
-    private var verifiedAt: Date?
+    private(set) var verifiedAt: Date?
     private var ended = false
     private var shutDown = false
     private var offlineIndex = 0
@@ -67,6 +67,10 @@ final class WakeSession: ObservableObject, Identifiable {
     private var answerLatency: Double?
     private var levelSum: Float = 0
     private var liveUserText = ""
+    private var pendingResponse = false
+    private var hasOpened = false
+    private var lastHeardAt = Date()
+    private var engineDownSince: Date?
     private var levelCount = 0
     private var introUntil = Date.distantPast
     private var micOpen = false
@@ -111,13 +115,24 @@ final class WakeSession: ObservableObject, Identifiable {
     /// The app came to the foreground: if the session started in the background without the mic, add it now.
     func appBecameActive() {
         guard !shutDown else { return }
-        if background {
-            background = false
-            if AudioIO.micPermissionGranted && !audio.micRunning {
-                startAudio()
-            }
+        background = false
+        // Also after he just allowed the mic from this screen.
+        if AudioIO.micPermissionGranted && !audio.micRunning && !isOffline {
+            startAudio()
         }
         audio.resumeIfNeeded()
+    }
+
+    /// Typing sums is the way out when the voice cannot hear him (offline, or no mic permission).
+    var mathAvailable: Bool { isOffline || !AudioIO.micPermissionGranted }
+
+    /// While this is true the app keeps the system alarms away from the voice. It turns false
+    /// when he has not been heard for 3 minutes or the audio has been dead for 20 seconds,
+    /// so the system alarms ring again.
+    var keepsAlarmsAway: Bool {
+        guard !shutDown, !verified else { return false }
+        if let down = engineDownSince, Date().timeIntervalSince(down) > 20 { return false }
+        return Date().timeIntervalSince(lastHeardAt) < 180
     }
 
     func end() {
@@ -144,6 +159,7 @@ final class WakeSession: ObservableObject, Identifiable {
     // MARK: Audio
 
     private func startAudio() {
+        installAudioCallbacks()
         let wantMic = AudioIO.micPermissionGranted
         do {
             try AudioIO.configureSession(background: background, wantMic: wantMic)
@@ -158,6 +174,9 @@ final class WakeSession: ObservableObject, Identifiable {
             }
         }
         micActive = audio.micRunning
+    }
+
+    private func installAudioCallbacks() {
         audio.onMicChunk = { @Sendable [weak self] data in
             guard let self else { return }
             Task { @MainActor in self.sendMic(data) }
@@ -168,7 +187,10 @@ final class WakeSession: ObservableObject, Identifiable {
         }
         audio.onPlaybackIdle = { @Sendable [weak self] in
             guard let self else { return }
-            Task { @MainActor in self.voiceQuietSince = Date() }
+            Task { @MainActor in
+                self.voiceQuietSince = Date()
+                self.lastActivity = Date()
+            }
         }
         audio.onOutputLevel = { @Sendable [weak self] value in
             guard let self else { return }
@@ -209,13 +231,14 @@ final class WakeSession: ObservableObject, Identifiable {
         switch type {
         case .began:
             interruptedAt = Date()
+            audio.interruptPlayback()
             kumLog.notice("audio interrupted")
         case .ended:
             interruptedAt = nil
             audio.resumeIfNeeded()
             if sessionReady && !verified && !isOffline {
                 client?.send(RealtimeMessages.systemNote(Prompts.resumeAfterInterruption))
-                requestResponse()
+                requestResponseWhenFree()
             }
         @unknown default:
             break
@@ -253,15 +276,20 @@ final class WakeSession: ObservableObject, Identifiable {
         client = nil
         sessionReady = false
         configConfirmed = false
+        hasOpened = false
+        pendingResponse = false
+        responseActive = false
         audio.interruptPlayback()
         connect()
     }
 
     private func kickoff() {
-        let text = reconnects == 0
-            ? Prompts.kickoff(kind: kind, name: context.name, now: Date())
-            : "[מערכת: החיבור נותק וחזר. תמשיך להעיר את \(context.name) מאיפה שעצרת, באותו סגנון.]"
+        let text = hasOpened
+            ? "[מערכת: החיבור נותק וחזר. תמשיך להעיר את \(context.name) מאיפה שעצרת, באותו סגנון.]"
+            : Prompts.kickoff(kind: kind, name: context.name, now: Date())
+        hasOpened = true
         client?.send(RealtimeMessages.systemNote(text))
+        pendingResponse = false
         requestResponse()
         micOpen = true
     }
@@ -271,6 +299,15 @@ final class WakeSession: ObservableObject, Identifiable {
         responseActive = true
         responseStartedAt = Date()
         lastActivity = Date()
+    }
+
+    /// The server refuses a new response while one is running: wait for it to finish.
+    private func requestResponseWhenFree() {
+        if responseActive {
+            pendingResponse = true
+        } else {
+            requestResponse()
+        }
     }
 
     private func handle(_ event: RealtimeEvent) {
@@ -307,6 +344,7 @@ final class WakeSession: ObservableObject, Identifiable {
             audio.play(pcm16: data, itemID: itemID)
             if status != .verified { status = .speaking }
             lastActivity = Date()
+            reconnects = 0      // the connection works again
         case .transcriptDelta(let delta):
             transcriptBuffer += delta
             aiLine = transcriptBuffer
@@ -326,6 +364,7 @@ final class WakeSession: ObservableObject, Identifiable {
             userSpeaking = true
             speechStartMs = startMs
             speechStartedAt = Date()
+            lastHeardAt = Date()
             levelSum = 0
             levelCount = 0
             liveUserText = ""
@@ -361,12 +400,12 @@ final class WakeSession: ObservableObject, Identifiable {
                 // Plenty of clear answers and the model still has not released him: the app does.
                 kumLog.notice("app releases after \(self.answers) clear answers")
                 client?.send(RealtimeMessages.systemNote("[מערכת: האפליקציה אישרה שהוא ער. תגיד בוקר טוב במשפט אחד, תזכיר את הדבר הכי חשוב היום, ותסיים.]"))
-                requestResponse()
+                requestResponseWhenFree()
                 markVerified()
             } else if !verified {
                 client?.send(RealtimeMessages.systemNote(analysis.note(clearCount: answers, required: requiredAnswers)))
                 // With the full settings the server waits for us; with the minimal ones it answers by itself.
-                if configLevel < 2 { requestResponse() }
+                if configLevel < 3 { requestResponseWhenFree() }
             }
         case .functionCall(let name, let callID, _):
             if verified {
@@ -382,6 +421,10 @@ final class WakeSession: ObservableObject, Identifiable {
         case .responseDone:
             responseActive = false
             lastActivity = Date()
+            if pendingResponse {
+                pendingResponse = false
+                requestResponse()
+            }
         case .error(let message, let code, let param):
             handleServerError(message: message, code: code, param: param)
         }
@@ -395,14 +438,14 @@ final class WakeSession: ObservableObject, Identifiable {
     private func handleTool(name: String, callID: String) {
         guard name == "confirm_awake" else {
             client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: false, message: "כלי לא מוכר"))
-            requestResponse()
+            requestResponseWhenFree()
             return
         }
         let elapsed = Date().timeIntervalSince(startedAt)
         let result = WakeGuard.evaluate(kind: kind, answers: answers, elapsed: elapsed)
         kumLog.notice("confirm_awake answers=\(self.answers) elapsed=\(Int(elapsed)) accepted=\(result.accepted)")
         client?.send(RealtimeMessages.functionOutput(callID: callID, accepted: result.accepted, message: result.message))
-        requestResponse()
+        requestResponseWhenFree()
         if result.accepted { markVerified() }
     }
 
@@ -420,7 +463,7 @@ final class WakeSession: ObservableObject, Identifiable {
         kumLog.error("realtime error code=\(code ?? "-", privacy: .public) param=\(param ?? "-", privacy: .public) \(message, privacy: .public)")
         let lower = message.lowercased()
         let aboutSettings = (param ?? "").hasPrefix("session") || lower.contains("session") || lower.contains("transcri")
-        if !configConfirmed && aboutSettings && configLevel < 2 {
+        if !configConfirmed && aboutSettings && configLevel < 3 {
             restartWithFewerSettings()
             return
         }
@@ -472,6 +515,11 @@ final class WakeSession: ObservableObject, Identifiable {
         } else if interruptedAt == nil && !audio.engineRunning {
             audio.resumeIfNeeded()
         }
+        if audio.engineRunning {
+            engineDownSince = nil
+        } else if engineDownSince == nil {
+            engineDownSince = Date()
+        }
 
         if verified {
             let quiet = !responseActive && !audio.isSpeaking && !synth.isSpeaking
@@ -496,6 +544,10 @@ final class WakeSession: ObservableObject, Identifiable {
 
         if responseActive && Date().timeIntervalSince(responseStartedAt) > 25 && !audio.isSpeaking {
             responseActive = false
+            if pendingResponse {
+                pendingResponse = false
+                requestResponse()
+            }
         }
 
         if !audio.isSpeaking && status == .speaking { status = micActive ? .listening : .speaking }
@@ -526,6 +578,11 @@ final class WakeSession: ObservableObject, Identifiable {
         client?.disconnect()
         client = nil
         sessionReady = false
+        // Without the mic's voice processing, which would make the phone's voice quiet.
+        audio.stop()
+        try? AudioIO.configureSession(background: background, wantMic: false)
+        try? audio.start(withMic: false)
+        micActive = false
     }
 
     private func speakOfflineLineIfQuiet() {
@@ -567,7 +624,7 @@ final class WakeSession: ObservableObject, Identifiable {
 
     /// Offline only: solving three sums proves he is awake enough.
     func submitMath() {
-        guard isOffline, !verified else { return }
+        guard mathAvailable, !verified else { return }
         if math.check(mathInput) {
             mathSolved += 1
             mathInput = ""

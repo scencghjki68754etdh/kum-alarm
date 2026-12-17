@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
     private var nightTimer: Timer?
     private var wakeTimer: Timer?
     private var backupTimer: Timer?
+    private var isPushing = false
     private var isActive = true
 
     private init() {
@@ -232,10 +233,11 @@ final class AppModel: ObservableObject {
             return false
         }
         refreshPermissions()
-        if let old = plan { scheduler.cancel(old.chainIDs + old.checkIDs) }
         let times = ChainPlanner.times(start: wakeTime, everyMinutes: settings.repeatMinutes, forMinutes: settings.chainMinutes)
         do {
+            // The new chain first: if it fails, the old one still stands.
             let ids = try await scheduler.schedule(at: times, title: wakeTitle, sound: nil)
+            if let old = plan { scheduler.cancel(old.chainIDs + old.checkIDs) }
             var p = WakePlan(wakeTime: wakeTime, planText: planText, leaveTime: leaveTime, intensity: intensity)
             p.chainIDs = ids
             p.armedAt = Date()
@@ -264,6 +266,10 @@ final class AppModel: ObservableObject {
 
     /// Starts the right conversation if it is time: the wake-up, or the surprise check.
     func evaluate(reason: String) {
+        if let finished = activeSession, finished.verified, finished.kind != .test {
+            closeSession()      // closeSession evaluates again
+            return
+        }
         guard activeSession == nil, let p = plan else { return }
         let now = Date()
         switch p.phase {
@@ -351,6 +357,7 @@ final class AppModel: ObservableObject {
         activeSession?.end()
         activeSession = nil
         scheduleWakeTimer()
+        defer { evaluate(reason: "closed") }
         if let p = plan, p.phase == .verified, settings.nightMode {
             // Stay alive so the surprise check can start talking by itself.
             startNight()
@@ -398,7 +405,9 @@ final class AppModel: ObservableObject {
     /// this repeats every 90 seconds, so they never ring over it; if the app dies or he
     /// silences it, the next one rings within two minutes.
     private func pushBackupAhead() async {
-        guard let p = plan, p.phase != .done else { return }
+        guard !isPushing, let p = plan, p.phase != .done else { return }
+        isPushing = true
+        defer { isPushing = false }
         let isCheck = p.phase == .verified
         let start = Date().addingTimeInterval(120)
         let plannedEnd = isCheck
@@ -408,12 +417,17 @@ final class AppModel: ObservableObject {
         let times = ChainPlanner.times(start: start, everyMinutes: settings.repeatMinutes,
                                        forMinutes: Int(end.timeIntervalSince(start) / 60))
         let title = isCheck ? "\(settings.displayName), בדיקת פתע! אתה ער?" : wakeTitle
-        scheduler.cancel(isCheck ? p.checkIDs : p.chainIDs)
+        // New alarms first, then cancel the old ones: there is never a moment without a safety net.
         let ids = (try? await scheduler.schedule(at: times, title: title, sound: nil)) ?? []
+        guard !ids.isEmpty else {
+            kumLog.error("could not move the backup alarms; keeping the old ones")
+            return
+        }
         guard var current = plan, current.phase == p.phase else {
             scheduler.cancel(ids)
             return
         }
+        scheduler.cancel(isCheck ? current.checkIDs : current.chainIDs)
         if isCheck { current.checkIDs = ids } else { current.chainIDs = ids }
         setPlan(current)
         kumLog.notice("backup alarms moved ahead: \(ids.count)")
@@ -424,7 +438,9 @@ final class AppModel: ObservableObject {
         Task { await pushBackupAhead() }
         backupTimer = Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let session = self.activeSession, !session.verified, session.kind != .test else { return }
+                guard let self, let session = self.activeSession, session.kind != .test else { return }
+                // He has not been heard for 3 minutes, or the audio died: let the system alarms ring.
+                guard session.keepsAlarmsAway else { return }
                 Task { await self.pushBackupAhead() }
             }
         }

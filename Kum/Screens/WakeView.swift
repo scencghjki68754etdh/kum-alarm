@@ -164,7 +164,7 @@ struct WakeView: View {
             .background(.ultraThinMaterial.opacity(0.55), in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
 
-            if session.isOffline {
+            if session.mathAvailable {
                 offlinePanel
             } else {
                 if let analysis = session.lastAnalysis {
@@ -205,6 +205,15 @@ struct WakeView: View {
 
     private var offlinePanel: some View {
         Card {
+            if !session.isOffline && !model.micGranted {
+                Button {
+                    Task { await model.requestMic() }
+                } label: {
+                    Label("אשר מיקרופון כדי לענות לו בקול", systemImage: "mic.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
             if let notice = session.notice {
                 HStack(alignment: .top, spacing: Theme.Space.s) {
                     Image(systemName: "wifi.exclamationmark").foregroundStyle(Theme.warning)
@@ -283,7 +292,7 @@ struct WakeView: View {
     private var goodSubtitle: String {
         switch session.kind {
         case .wake:
-            let when = "קמת ב-\(HebrewTime.clock(Date()))."
+            let when = "קמת ב-\(HebrewTime.clock(session.verifiedAt ?? Date()))."
             return model.settings.surpriseCheck ? when + " אל תחזור למיטה, בדיקת פתע בדרך." : when
         case .check: return "עברת את בדיקת הפתע. יום מוצלח!"
         case .test: return "ככה זה יישמע בבוקר. נתראה מחר."

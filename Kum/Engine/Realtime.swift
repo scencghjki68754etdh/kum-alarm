@@ -90,10 +90,11 @@ extension RealtimeEvent {
 /// Client events, built as plain dictionaries.
 enum RealtimeMessages {
     /// Session settings. `level` steps down when the server refuses a setting:
-    /// 0 = everything, 1 = no transcription of his words, 2 = only the essentials.
+    /// 0 = everything with live transcription of his words, 1 = transcription after each answer,
+    /// 2 = no transcription, 3 = only the essentials.
     static func sessionUpdate(instructions: String, voice: String, level: Int) -> [String: Any] {
         let format: [String: Any] = ["type": "audio/pcm", "rate": 24000]
-        let turnDetection: [String: Any] = level >= 2 ? ["type": "server_vad"] : [
+        let turnDetection: [String: Any] = level >= 3 ? ["type": "server_vad"] : [
             "type": "server_vad",
             "threshold": 0.6,
             "prefix_padding_ms": 300,
@@ -106,8 +107,8 @@ enum RealtimeMessages {
             "format": format,
             "turn_detection": turnDetection
         ]
-        if level == 0 {
-            let transcription: [String: Any] = ["model": "gpt-transcribe", "language": "he"]
+        if level <= 1 {
+            let transcription: [String: Any] = ["model": level == 0 ? "gpt-live-transcribe" : "gpt-transcribe", "language": "he"]
             input["transcription"] = transcription
         }
         let reasonProperty: [String: Any] = ["type": "string", "description": "למה אתה משוכנע שהוא ער, במשפט אחד"]

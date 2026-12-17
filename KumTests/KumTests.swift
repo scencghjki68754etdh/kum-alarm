@@ -86,7 +86,7 @@ final class PromptsTests: XCTestCase {
 
     func testCheckAndTestHaveTheirOwnTask() {
         XCTAssertTrue(Prompts.instructions(context(.check)).contains("בדיקת פתע"))
-        XCTAssertTrue(Prompts.instructions(context(.test)).contains("שיחת ניסיון"))
+        XCTAssertTrue(Prompts.instructions(context(.test)).contains("בדיקה של ההשכמה"))
     }
 
     func testNudgeMentionsLowVolumeOnlyWhenLow() {
@@ -138,12 +138,17 @@ final class RealtimeTests: XCTestCase {
         XCTAssertNotNil(input["transcription"])
         XCTAssertTrue(JSONSerialization.isValidJSONObject(msg))
 
-        let bare = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", level: 1)
+        let later = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", level: 1)
+        let laterInput = ((later["session"] as? [String: Any])?["audio"] as? [String: Any])?["input"] as? [String: Any]
+        XCTAssertEqual((laterInput?["transcription"] as? [String: Any])?["model"] as? String, "gpt-transcribe")
+        XCTAssertEqual((input["transcription"] as? [String: Any])?["model"] as? String, "gpt-live-transcribe")
+
+        let bare = RealtimeMessages.sessionUpdate(instructions: "x", voice: "cedar", level: 2)
         let bareInput = ((bare["session"] as? [String: Any])?["audio"] as? [String: Any])?["input"] as? [String: Any]
         XCTAssertNil(bareInput?["transcription"])
         XCTAssertNotNil((bareInput?["turn_detection"] as? [String: Any])?["threshold"])
 
-        let minimal = RealtimeMessages.sessionUpdate(instructions: "x", voice: "ash", level: 2)
+        let minimal = RealtimeMessages.sessionUpdate(instructions: "x", voice: "ash", level: 3)
         let minimalSession = try XCTUnwrap(minimal["session"] as? [String: Any])
         let minimalInput = (minimalSession["audio"] as? [String: Any])?["input"] as? [String: Any]
         XCTAssertNil(minimalInput?["transcription"])

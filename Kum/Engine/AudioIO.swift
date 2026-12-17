@@ -83,7 +83,10 @@ final class AudioIO {
             try? input.setVoiceProcessingEnabled(true)
             let inFormat = input.outputFormat(forBus: 0)
             if inFormat.channelCount > 0 && inFormat.sampleRate > 0 {
-                converter = AVAudioConverter(from: inFormat, to: wireFormat)
+                let made = AVAudioConverter(from: inFormat, to: wireFormat)
+                lock.lock()
+                converter = made
+                lock.unlock()
                 input.installTap(onBus: 0, bufferSize: 2048, format: inFormat) { [weak self] buffer, _ in
                     self?.handleMic(buffer)
                 }
@@ -112,8 +115,10 @@ final class AudioIO {
         lock.unlock()
         micRunning = false
         started = false
+        lock.lock()
         converter = nil
         pendingMic.removeAll()
+        lock.unlock()
     }
 
     /// After an interruption (for example the system alarm), bring the engine back.
@@ -136,7 +141,7 @@ final class AudioIO {
     /// Plays one of the bundled alarm sounds over everything else. Returns its length in seconds.
     @discardableResult
     func playEffect(_ file: String, volume: Float = 1) -> TimeInterval {
-        guard started, let buffer = AudioIO.effectBuffer(file) else { return 0 }
+        guard started, engine.isRunning, let buffer = AudioIO.effectBuffer(file) else { return 0 }
         fxPlayer.volume = volume
         fxPlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
         if !fxPlayer.isPlaying { fxPlayer.play() }
@@ -146,7 +151,7 @@ final class AudioIO {
     func stopEffect() {
         guard started else { return }
         fxPlayer.stop()
-        fxPlayer.play()
+        if engine.isRunning { fxPlayer.play() }
     }
 
     static func effectBuffer(_ file: String) -> AVAudioPCMBuffer? {
@@ -172,6 +177,9 @@ final class AudioIO {
     // MARK: Mic
 
     private func handleMic(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        let converter = self.converter
+        lock.unlock()
         guard let converter else { return }
         let ratio = wireFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 32)
@@ -190,11 +198,16 @@ final class AudioIO {
         }
         guard error == nil, out.frameLength > 0, let channel = out.int16ChannelData else { return }
         let chunk = Data(bytes: channel[0], count: Int(out.frameLength) * 2)
+        lock.lock()
         pendingMic.append(chunk)
+        var send: Data?
         // Send about every 100 ms.
         if pendingMic.count >= 4800 {
-            let send = pendingMic
+            send = pendingMic
             pendingMic.removeAll(keepingCapacity: true)
+        }
+        lock.unlock()
+        if let send {
             onInputLevel?(PCM.level(fromRMS: PCM.rmsInt16LE(send)))
             onMicChunk?(send)
         }
@@ -203,7 +216,7 @@ final class AudioIO {
     // MARK: Voice out
 
     func play(pcm16 data: Data, itemID: String?) {
-        guard started else { return }
+        guard started, engine.isRunning else { return }
         let samples = PCM.int16LEToFloat(data)
         guard !samples.isEmpty,
               let buffer = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: AVAudioFrameCount(samples.count)),
@@ -248,7 +261,7 @@ final class AudioIO {
         generation += 1
         lock.unlock()
         player.stop()
-        player.play()
+        if started && engine.isRunning { player.play() }
         onOutputLevel?(0)
         guard wasSpeaking, let item else { return nil }
         return (item, played / 24)
